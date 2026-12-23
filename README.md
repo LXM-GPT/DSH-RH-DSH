@@ -30,6 +30,23 @@ powershell -ExecutionPolicy Bypass -File scripts\dev.ps1 -WithVllm
 apps\dsh-api\.venv\Scripts\python.exe scripts\seed_demo.py
 ```
 
+### 登录后自动运行（DSH-API 8001 常驻）
+
+日常使用不需要每次手动启动。下面命令会注册一个**当前用户的 Windows 登录计划任务**，登录后隐藏启动
+Postgres（以及用 `-WithVllm` 时的 vLLM）、执行迁移并让 DSH-API 监听 `127.0.0.1:8001`；并立即启动一次：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1 -WithVllm
+
+# 取消登录自启动（已运行的 API 不会被杀掉）
+powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1 -Uninstall
+```
+
+- 日志：`apps/dsh-api/data/logs/`（`api-8001.err.log` 是 Uvicorn 日志，`launcher-8001.log` 是启动器日志）。
+- 只让本机访问（默认 `127.0.0.1:8001`）；需要局域网访问时显式传 `-BindHost 0.0.0.0`。
+- `docker-compose.yml` 中 Postgres 与 vLLM 设置 `restart: unless-stopped`，Docker Desktop 启动后会自动恢复容器。
+- 计划任务名为 `DSH-RH-API`，可在「任务计划程序」中查看或删除。
+
 访问：
 
 - DSH 控制台 <http://localhost:3000>，API 文档 <http://localhost:8001/docs>

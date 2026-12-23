@@ -4,6 +4,7 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     container_name: dsh-rh-postgres
+    restart: unless-stopped
     environment:
       POSTGRES_USER: dsh
       POSTGRES_PASSWORD: dsh_local_dev
@@ -115,6 +116,7 @@ services:
   vllm:
     image: vllm/vllm-openai:v0.6.6
     container_name: dsh-rh-vllm
+    restart: unless-stopped
     profiles: ["gpu"]
     command:
       - "--model"
