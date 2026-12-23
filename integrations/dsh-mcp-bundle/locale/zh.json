@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DSH-RH 记忆",
+    "description": "连接 DSH-RH 记忆基础设施 MCP 服务（流式 HTTP）。",
+    "detail": "docs/DETAIL.md"
+  }
+}

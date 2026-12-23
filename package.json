@@ -1,0 +1,17 @@
+{
+  "name": "dsh-rh",
+  "private": true,
+  "packageManager": "pnpm@11.9.0",
+  "engines": {
+    "node": ">=20.11",
+    "pnpm": ">=9"
+  },
+  "scripts": {
+    "web:dsh": "pnpm --filter @dsh-rh/dsh-web dev",
+    "web:picko": "pnpm --filter @dsh-rh/picko-web dev",
+    "build": "pnpm -r build",
+    "lint": "pnpm -r lint",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test"
+  }
+}

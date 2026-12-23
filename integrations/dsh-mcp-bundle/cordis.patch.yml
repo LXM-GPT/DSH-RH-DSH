@@ -1,0 +1,14 @@
+# DSH-RH MCP 连接（Streamable HTTP）。
+# 先签发一个 API Token（POST /v1/tokens），再把令牌放进 DSH 进程环境变量 DSHRH_TOKEN。
+# 需要 stdio 桥接的客户端见 docs/客户端接入.md。
+- insert:
+    - id: dshrh-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: dshrh
+        transport: streamable-http
+        url: http://127.0.0.1:8001/mcp
+        headers:
+          Authorization: !!js '`Bearer ${process.env.DSHRH_TOKEN}`'
+        failOnStartupError: false
+        startupTimeoutMs: 15000

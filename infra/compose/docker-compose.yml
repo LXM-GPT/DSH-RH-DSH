@@ -1,0 +1,147 @@
+name: dsh-rh
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: dsh-rh-postgres
+    environment:
+      POSTGRES_USER: dsh
+      POSTGRES_PASSWORD: dsh_local_dev
+      POSTGRES_DB: dsh
+      TZ: Asia/Shanghai
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dsh -d dsh"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: dsh-rh-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: dsh-rh-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: dsh
+      RABBITMQ_DEFAULT_PASS: dsh_local_dev
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmqdata:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  minio:
+    image: minio/minio:RELEASE.2024-10-13T13-34-11Z
+    container_name: dsh-rh-minio
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: dsh_minio
+      MINIO_ROOT_PASSWORD: dsh_minio_dev
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - miniodata:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  temporal:
+    image: temporalio/auto-setup:1.25.2
+    container_name: dsh-rh-temporal
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB: postgres12
+      DB_PORT: "5432"
+      POSTGRES_USER: dsh
+      POSTGRES_PWD: dsh_local_dev
+      POSTGRES_SEEDS: postgres
+    ports:
+      - "7233:7233"
+    healthcheck:
+      test: ["CMD", "tctl", "--address", "localhost:7233", "cluster", "health"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+
+  temporal-ui:
+    image: temporalio/ui:2.32.0
+    container_name: dsh-rh-temporal-ui
+    depends_on:
+      - temporal
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_CORS_ORIGINS: http://localhost:3000
+    ports:
+      - "8080:8080"
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.111.0
+    container_name: dsh-rh-otel
+    command: ["--config=/etc/otel/config.yaml"]
+    volumes:
+      - ../observability/otel-collector.yaml:/etc/otel/config.yaml:ro
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+
+  # 可选：本地 bge-m3 向量服务（vLLM，OpenAI 兼容 /v1/embeddings）
+  # 启动：docker compose --profile gpu up -d vllm
+  vllm:
+    image: vllm/vllm-openai:v0.6.6
+    container_name: dsh-rh-vllm
+    profiles: ["gpu"]
+    command:
+      - "--model"
+      - "BAAI/bge-m3"
+      - "--task"
+      - "embed"
+      - "--served-model-name"
+      - "BAAI/bge-m3"
+      - "--port"
+      - "8000"
+    environment:
+      HF_ENDPOINT: https://hf-mirror.com
+    ports:
+      - "8000:8000"
+    volumes:
+      - vllmcache:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+volumes:
+  pgdata:
+  redisdata:
+  rabbitmqdata:
+  miniodata:
+  vllmcache:

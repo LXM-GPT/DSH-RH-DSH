@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DSH-RH Memory",
+    "description": "Connects the DSH-RH memory infrastructure MCP server (streamable HTTP).",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,142 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  dsh-api:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: dsh
+          POSTGRES_PASSWORD: dsh_local_dev
+          POSTGRES_DB: dsh
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U dsh -d dsh"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 初始化数据库角色与扩展
+        env:
+          PGPASSWORD: dsh_local_dev
+        run: |
+          psql -h localhost -U dsh -d dsh -c "CREATE ROLE dsh_app LOGIN PASSWORD 'dsh_app_dev' NOSUPERUSER NOBYPASSRLS;"
+          psql -h localhost -U dsh -d dsh -c "CREATE EXTENSION IF NOT EXISTS vector;"
+          psql -h localhost -U dsh -d dsh -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
+          psql -h localhost -U dsh -d dsh -c "CREATE DATABASE dsh_test OWNER dsh;"
+          psql -h localhost -U dsh -d dsh -c "GRANT CONNECT ON DATABASE dsh_test TO dsh_app;"
+          psql -h localhost -U dsh -d dsh_test -c "CREATE EXTENSION IF NOT EXISTS vector;"
+          psql -h localhost -U dsh -d dsh_test -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
+      - name: 安装依赖
+        working-directory: apps/dsh-api
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: 迁移与测试
+        working-directory: apps/dsh-api
+        env:
+          DSH_DATABASE_URL: postgresql+psycopg://dsh:dsh_local_dev@localhost:5432/dsh_test
+          DSH_APP_DATABASE_URL: postgresql+psycopg://dsh_app:dsh_app_dev@localhost:5432/dsh_test
+        run: |
+          alembic upgrade head
+          pytest -q
+
+  picko-api:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: dsh
+          POSTGRES_PASSWORD: dsh_local_dev
+          POSTGRES_DB: dsh
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U dsh -d dsh"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 初始化 Picko 数据库
+        env:
+          PGPASSWORD: dsh_local_dev
+        run: |
+          psql -h localhost -U dsh -d dsh -c "CREATE ROLE dsh_app LOGIN PASSWORD 'dsh_app_dev' NOSUPERUSER NOBYPASSRLS;"
+          psql -h localhost -U dsh -d dsh -c "CREATE DATABASE picko OWNER dsh;"
+          psql -h localhost -U dsh -d dsh -c "CREATE DATABASE picko_test OWNER dsh;"
+          psql -h localhost -U dsh -d dsh -c "GRANT CONNECT ON DATABASE picko TO dsh_app;"
+          psql -h localhost -U dsh -d dsh -c "GRANT CONNECT ON DATABASE picko_test TO dsh_app;"
+          psql -h localhost -U dsh -d picko -c "CREATE SCHEMA IF NOT EXISTS picko AUTHORIZATION dsh;"
+          psql -h localhost -U dsh -d picko -c "GRANT USAGE ON SCHEMA picko TO dsh_app;"
+      - name: 安装依赖
+        working-directory: apps/picko-api
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: 迁移与测试
+        working-directory: apps/picko-api
+        env:
+          PICKO_DATABASE_URL: postgresql+psycopg://dsh:dsh_local_dev@localhost:5432/picko_test
+          PICKO_APP_DATABASE_URL: postgresql+psycopg://dsh_app:dsh_app_dev@localhost:5432/picko_test
+        run: |
+          alembic upgrade head
+          pytest -q
+
+  sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装并测试 SDK
+        working-directory: packages/dsh-sdk-python
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          pytest -q
+
+  mcp-bridge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装并测试 stdio 桥接包
+        working-directory: packages/dsh-rh-mcp-bridge
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          pytest -q
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+      - name: 类型检查与构建
+        run: |
+          pnpm -r --filter "./apps/*" build

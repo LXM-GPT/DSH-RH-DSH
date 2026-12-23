@@ -1,0 +1,12 @@
+packages:
+  - "apps/dsh-web"
+  - "apps/picko-web"
+  - "packages/*"
+
+allowBuilds:
+  sharp: set this to true or false
+
+onlyBuiltDependencies:
+  - sharp
+
+strictDepBuilds: false
