@@ -95,7 +95,8 @@ def answer(session: Session, actor: uuid.UUID, payload: Any) -> dict[str, Any]:
     if not hits:
         took_ms = int((time.perf_counter() - started) * 1000)
         common.audit(session, "retrieval.answered", actor, "QUERY", None,
-                     {"question": payload.question[:200], "status": "NO_CONTEXT", "citations": 0})
+                     {"question_hash": common.content_hash(payload.question),
+                      "question_length": len(payload.question), "status": "NO_CONTEXT", "citations": 0})
         return {
             "question": payload.question,
             "answer": None,
@@ -130,7 +131,8 @@ def answer(session: Session, actor: uuid.UUID, payload: Any) -> dict[str, Any]:
     took_ms = int((time.perf_counter() - started) * 1000)
     status = "ANSWERED" if generated else "DEGRADED"
     common.audit(session, "retrieval.answered", actor, "QUERY", None,
-                 {"question": payload.question[:200], "status": status, "citations": len(citations)})
+                 {"question_hash": common.content_hash(payload.question),
+                  "question_length": len(payload.question), "status": status, "citations": len(citations)})
     return {
         "question": payload.question,
         "answer": generated,

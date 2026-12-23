@@ -60,42 +60,61 @@ def test_api_token_scopes_are_enforced_and_filter_mcp_tools(client: TestClient) 
     assert escalated.json()["constraint"] == "SCOPE-ESCALATION"
 
 
+def _create_agent(client: TestClient, owner_headers: dict, name: str) -> dict:
+    created = client.post(
+        "/v1/principals",
+        json={"principal_type": "AGENT", "display_name": name, "password": "Passw0rd!123"},
+        headers=owner_headers,
+    )
+    assert created.status_code == 201, created.text
+    agent = created.json()
+    login = client.post("/v1/auth/login", json={"identifier": name, "password": "Passw0rd!123"})
+    assert login.status_code == 200, login.text
+    return {
+        "agent": agent,
+        "headers": {"Authorization": f"Bearer {login.json()['access_token']}"},
+    }
+
+
 def test_api_token_revoke_and_principal_disable_take_effect(client: TestClient) -> None:
     alice = register(client, unique_name("alice"))
-    bob = register(client, unique_name("bob"))
     alice_headers = auth_headers(alice)
-    bob_headers = auth_headers(bob)
 
     created = _token(client, alice_headers, ["memory:read"])
     pat_headers = {"Authorization": f"Bearer {created['token']}"}
     assert client.get("/v1/auth/whoami", headers=pat_headers).status_code == 200
 
-    revoked = client.post(f"/v1/tokens/{created['token_id']}/revoke", headers=alice_headers)
+    revoked = client.post(
+        f"/v1/tokens/{created['token_id']}/revoke", headers=alice_headers
+    )
     assert revoked.status_code == 200
     assert client.get("/v1/auth/whoami", headers=pat_headers).status_code == 401
 
-    # 停用主体后，其已有访问令牌立即失效（不再等到 JWT 过期）
+    # 停用自己名下的 Agent 后，其已有访问令牌立即失效
+    agent = _create_agent(client, alice_headers, unique_name("worker"))
+    assert client.get("/v1/auth/whoami", headers=agent["headers"]).status_code == 200
     disabled = client.patch(
-        f"/v1/principals/{bob['principal']['principal_id']}",
+        f"/v1/principals/{agent['agent']['principal_id']}",
         json={"status": "DISABLED"},
         headers=alice_headers,
     )
     assert disabled.status_code == 200, disabled.text
-    assert client.get("/v1/spaces", headers=bob_headers).status_code in (401, 403)
+    assert client.get("/v1/spaces", headers=agent["headers"]).status_code in (401, 403)
 
 
 def test_principal_scope_update_takes_effect_immediately(client: TestClient) -> None:
     alice = register(client, unique_name("alice"))
-    bob = register(client, unique_name("bob"))
     alice_headers = auth_headers(alice)
-    bob_headers = auth_headers(bob)
+    agent = _create_agent(client, alice_headers, unique_name("scoped"))
+    agent_headers = agent["headers"]
 
     assert client.post(
-        "/v1/spaces", json={"name": "初始空间", "space_type": "PRIVATE"}, headers=bob_headers
+        "/v1/spaces", json={"name": "初始空间", "space_type": "PRIVATE"}, headers=agent_headers
     ).status_code == 201
 
+    # 人类所有者收窄自己 Agent 的作用域
     patched = client.patch(
-        f"/v1/principals/{bob['principal']['principal_id']}",
+        f"/v1/principals/{agent['agent']['principal_id']}",
         json={"scopes": ["memory:read"]},
         headers=alice_headers,
     )
@@ -104,16 +123,16 @@ def test_principal_scope_update_takes_effect_immediately(client: TestClient) -> 
 
     # 已有会话令牌立即受主体当前作用域约束，不需要等 JWT 过期
     denied = client.post(
-        "/v1/spaces", json={"name": "不该创建", "space_type": "PRIVATE"}, headers=bob_headers
+        "/v1/spaces", json={"name": "不该创建", "space_type": "PRIVATE"}, headers=agent_headers
     )
     assert denied.status_code == 403
     assert denied.json()["constraint"] == "SCOPE-MISSING"
-    assert client.get("/v1/spaces", headers=bob_headers).status_code == 200
+    assert client.get("/v1/spaces", headers=agent_headers).status_code == 200
 
     escalated = client.post(
         "/v1/tokens",
         json={"client_label": "evil", "scopes": ["memory:write"]},
-        headers=bob_headers,
+        headers=agent_headers,
     )
     assert escalated.status_code == 403
 

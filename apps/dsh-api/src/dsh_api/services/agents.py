@@ -17,6 +17,12 @@ PERSONA_MESSAGE = "此记忆尚未获得 Persona 授权。"
 
 def claim(session: Session, actor: uuid.UUID, agent_id: uuid.UUID) -> dict[str, Any]:
     """首次接入授权：人类认领一个尚无归属的 Agent，建立后续观察室归属。"""
+    actor_type = session.execute(
+        text("SELECT principal_type FROM dsh.principals WHERE principal_id = :a"),
+        {"a": str(actor)},
+    ).scalar_one_or_none()
+    if actor_type != "HUMAN":
+        raise error("NOT_AUTHORIZED", "只有人类可以认领 Agent", "AGENT-CLAIM-HUMAN")
     row = session.execute(
         text(
             """

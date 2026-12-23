@@ -365,7 +365,8 @@ def search(session: Session, actor: uuid.UUID, payload: Any) -> dict[str, Any]:
 
     took_ms = int((time.perf_counter() - started) * 1000)
     common.audit(session, "retrieval.searched", actor, "QUERY", None,
-                 {"query": payload.query[:200], "mode": payload.mode, "degraded": degraded,
+                 {"query_hash": common.content_hash(payload.query),
+                  "query_length": len(payload.query), "mode": payload.mode, "degraded": degraded,
                   "hits": len(items), "took_ms": took_ms})
     return {
         "query": payload.query,

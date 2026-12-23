@@ -39,8 +39,8 @@ def create_token(
     payload: Any,
 ) -> dict[str, Any]:
     target_id = payload.principal_id or actor
-    if target_id != actor and "memory:admin" not in actor_scopes:
-        raise error("NOT_AUTHORIZED", "为其他主体签发令牌需要 memory:admin", "SCOPE-MISSING")
+    if not common.can_manage_principal(session, target_id):
+        raise error("NOT_AUTHORIZED", "只能为自己或自己名下的 Agent 签发令牌", "PRINCIPAL-FORBIDDEN")
     target = _target(session, target_id)
 
     scopes = security.normalize_scopes(payload.scopes, [])
@@ -104,11 +104,11 @@ def list_tokens(session: Session, actor: uuid.UUID) -> list[dict[str, Any]]:
             SELECT token_id, principal_id, client_label, scopes, expires_at,
                    revoked_at, last_used_at, created_at
             FROM dsh.api_tokens
-            WHERE principal_id = :p
+            WHERE dsh.can_manage_principal(principal_id)
             ORDER BY created_at DESC
             """
         ),
-        {"p": str(actor)},
+        {},
     ).mappings().all()
     items = []
     for row in rows:
@@ -136,8 +136,8 @@ def revoke_token(
     ).mappings().first()
     if not row:
         raise error("NOT_FOUND", "令牌不存在", "TOKEN-NOT-FOUND")
-    if row["principal_id"] != actor and "memory:admin" not in actor_scopes:
-        raise error("NOT_AUTHORIZED", "只能撤销自己的令牌", "SCOPE-MISSING")
+    if not common.can_manage_principal(session, row["principal_id"]):
+        raise error("NOT_AUTHORIZED", "只能撤销自己或自己名下 Agent 的令牌", "PRINCIPAL-FORBIDDEN")
     if row["revoked_at"] is None:
         session.execute(
             text("UPDATE dsh.api_tokens SET revoked_at = now() WHERE token_id = :t"),

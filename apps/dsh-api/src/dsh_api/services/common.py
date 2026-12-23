@@ -190,3 +190,21 @@ def can_write(session: Session, kind: str, resource_id: uuid.UUID) -> bool:
 def can_admin(session: Session, kind: str, resource_id: uuid.UUID) -> bool:
     fn = "dsh.can_admin_object" if kind == "OBJECT" else "dsh.can_admin_space"
     return bool(session.execute(text(f"SELECT {fn}(:id)"), {"id": str(resource_id)}).scalar())
+
+
+def can_manage_principal(session: Session, target_id: uuid.UUID) -> bool:
+    """当前主体是否可管理目标主体：本人或自己名下的 Agent/Persona。"""
+    return bool(
+        session.execute(
+            text("SELECT dsh.can_manage_principal(:t)"), {"t": str(target_id)}
+        ).scalar()
+    )
+
+
+def is_principal_visible(session: Session, target_id: uuid.UUID) -> bool:
+    """当前主体是否可见目标主体：自己、名下 Agent，或 Agent 的归属人类。"""
+    return bool(
+        session.execute(
+            text("SELECT dsh.is_principal_visible(:t)"), {"t": str(target_id)}
+        ).scalar()
+    )

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from ... import security
 from ...db import session_scope
 from ...deps import CurrentPrincipal, authenticate, require_scope
+from ...errors import error
 from ...schemas import (
     CredentialSet,
     LoginRequest,
@@ -34,7 +35,6 @@ def register(
     x_bootstrap_secret: str | None = Header(default=None),
 ) -> dict[str, Any]:
     from ...config import settings
-    from ...errors import error
 
     if not x_bootstrap_secret or not hmac.compare_digest(
         x_bootstrap_secret, settings.dsh_bootstrap_secret
@@ -95,6 +95,11 @@ def create_agent_principal(
     session: Session = Depends(db),
 ) -> dict[str, Any]:
     require_scope(principal, "memory:admin")
+    actor_type = identity.whoami(session, principal.principal_id)["principal_type"]
+    if actor_type != "HUMAN":
+        raise error("NOT_AUTHORIZED", "只有人类可以创建 Agent/Persona/Service 主体", "PRINCIPAL-FORBIDDEN")
+    if payload.principal_type == "HUMAN":
+        raise error("VALIDATION_FAILED", "人类账号请通过注册引导创建", "PRINCIPAL-TYPE")
     effective = security.normalize_scopes(
         payload.scopes, DEFAULT_SCOPES[payload.principal_type]
     )
@@ -115,7 +120,7 @@ def get_principal(
     _: CurrentPrincipal = Depends(authenticate),
     session: Session = Depends(db),
 ) -> dict[str, Any]:
-    data = identity.get_principal(session, parse_uuid(principal_id))
+    data = identity.get_visible_principal(session, parse_uuid(principal_id))
     data["principal_id"] = str(data["principal_id"])
     return data
 
@@ -130,6 +135,7 @@ def update_principal(
     target = parse_uuid(principal_id)
     if target != ctx.principal_id:
         require_scope(ctx, "memory:admin")
+        # 非本人目标只能是当前人类名下的 Agent，由服务层 can_manage_principal 校验
     data = identity.update_principal(
         session,
         target,

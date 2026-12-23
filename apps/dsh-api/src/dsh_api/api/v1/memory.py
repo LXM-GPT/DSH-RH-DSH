@@ -28,7 +28,17 @@ from ...schemas import (
     TransferRequest,
     TransformRequest,
 )
-from ...services import assets, evolution, identity, lifecycle, misc, objects, proposals, transformation
+from ...services import (
+    assets,
+    common,
+    evolution,
+    identity,
+    lifecycle,
+    misc,
+    objects,
+    proposals,
+    transformation,
+)
 from .deps import db, parse_uuid
 
 router = APIRouter(prefix="/v1", tags=["memory"])
@@ -347,14 +357,16 @@ def set_agent_binding(
     principal: CurrentPrincipal = Depends(authenticate),
     session: Session = Depends(db),
 ) -> dict[str, Any]:
-    actor_type = identity.whoami(session, principal.principal_id)["principal_type"]
-    return misc.set_agent_binding(session, principal.principal_id, actor_type, parse_uuid(agent_id), payload)
+    return misc.set_agent_binding(session, principal.principal_id, parse_uuid(agent_id), payload)
 
 
 @router.get("/agents/{agent_id}/bindings")
 def get_agent_binding(agent_id: str, _: CurrentPrincipal = Depends(authenticate),
                       session: Session = Depends(db)) -> dict[str, Any]:
-    return misc.get_agent_binding(session, parse_uuid(agent_id))
+    target = parse_uuid(agent_id)
+    if not common.can_manage_principal(session, target):
+        raise error("NOT_FOUND", "Agent 绑定不存在", "BINDING-NOT-FOUND")
+    return misc.get_agent_binding(session, target)
 
 
 @router.post("/objects/{object_id}/proposals", status_code=201)

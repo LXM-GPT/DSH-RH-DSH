@@ -139,9 +139,9 @@ def list_assets(session: Session, object_id: uuid.UUID) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
-def set_agent_binding(session: Session, actor: uuid.UUID, actor_type: str, agent_id: uuid.UUID, payload: Any) -> dict[str, Any]:
-    if actor != agent_id and actor_type != "HUMAN":
-        raise error("NOT_AUTHORIZED", "只有 Agent 自身或人类管理者可以变更绑定", "CANNOT_ACCESS")
+def set_agent_binding(session: Session, actor: uuid.UUID, agent_id: uuid.UUID, payload: Any) -> dict[str, Any]:
+    if not common.can_manage_principal(session, agent_id):
+        raise error("NOT_AUTHORIZED", "只有 Agent 自身或其人类所有者可以变更绑定", "CANNOT-ACCESS")
     target_type = session.execute(
         text("SELECT principal_type FROM dsh.principals WHERE principal_id = :p"),
         {"p": str(agent_id)},
@@ -373,9 +373,8 @@ def audit_integrity(session: Session) -> dict[str, Any]:
     rows = session.execute(
         text(
             """
-            SELECT event_id, event_type, subject_kind, subject_id, payload, prev_hash, entry_hash
-            FROM dsh.audit_events
-            ORDER BY chain_seq
+            SELECT event_type, subject_kind, subject_id, payload, prev_hash, entry_hash
+            FROM dsh.audit_chain_rows()
             """
         )
     ).mappings().all()

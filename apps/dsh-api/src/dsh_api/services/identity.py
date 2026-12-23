@@ -116,29 +116,21 @@ def list_principals(
             FROM dsh.principals p
             LEFT JOIN dsh.agent_owners o ON o.agent_principal_id = p.principal_id
             WHERE (CAST(:t AS text) IS NULL OR p.principal_type = CAST(:t AS text))
-              AND (
-                    p.principal_id = :me
-                 OR (
-                      p.principal_type = 'HUMAN'
-                      AND EXISTS (
-                          SELECT 1 FROM dsh.principals self
-                          WHERE self.principal_id = :me AND self.principal_type = 'HUMAN'
-                      )
-                    )
-                 OR o.owner_principal_id = :me
-                 OR EXISTS (
-                      SELECT 1 FROM dsh.agent_owners mine
-                      WHERE mine.agent_principal_id = :me
-                        AND mine.owner_principal_id = p.principal_id
-                 )
-              )
+              AND dsh.is_principal_visible(p.principal_id)
             ORDER BY p.created_at DESC
             LIMIT :limit
             """
         ),
-        {"t": principal_type, "limit": limit, "me": str(requester_id)},
+        {"t": principal_type, "limit": limit},
     ).mappings().all()
     return [dict(r) for r in rows]
+
+
+def get_visible_principal(session: Session, target_id: uuid.UUID) -> dict[str, Any]:
+    """对外的主体查询入口：跨账号不可见时表现为不存在。"""
+    if not common.is_principal_visible(session, target_id):
+        raise error("NOT_FOUND", "主体不存在", "PRINCIPAL-NOT-FOUND")
+    return get_principal(session, target_id)
 
 
 def update_principal(
@@ -150,6 +142,8 @@ def update_principal(
     scopes: list[str] | None = None,
     actor_scopes: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
+    if not common.can_manage_principal(session, target_id):
+        raise error("NOT_AUTHORIZED", "只能管理自己或自己名下的 Agent", "PRINCIPAL-FORBIDDEN")
     current = get_principal(session, target_id)
     if status == "DISABLED" and target_id == actor:
         raise error("CONFLICT", "不能停用自身", "SELF-DISABLE")
@@ -181,6 +175,8 @@ def update_principal(
 
 
 def set_credential(session: Session, target_id: uuid.UUID, actor: uuid.UUID, password: str) -> None:
+    if not common.can_manage_principal(session, target_id):
+        raise error("NOT_AUTHORIZED", "只能管理自己或自己名下的 Agent", "PRINCIPAL-FORBIDDEN")
     get_principal(session, target_id)
     session.execute(
         text(

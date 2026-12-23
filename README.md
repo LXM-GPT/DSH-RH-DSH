@@ -41,7 +41,7 @@ apps\dsh-api\.venv\Scripts\python.exe scripts\seed_demo.py
 ```powershell
 # DSH
 cd apps\dsh-api
-.\.venv\Scripts\python.exe -m pytest -q          # 53 passed（含多客户端接入用例）
+.\.venv\Scripts\python.exe -m pytest -q          # 57 passed（含多客户端接入与多账号隔离用例）
 .\.venv\Scripts\python.exe -m ruff check src tests migrations
 
 # Picko
@@ -135,7 +135,8 @@ powershell -ExecutionPolicy Bypass -File scripts\export_openapi.ps1
 
 - **首次接入授权**：人类创建 AGENT/PERSONA 时自动写入 `dsh.agent_owners`；已自助注册的 Agent 可由人类 `POST /v1/agents/{id}/claim` 认领。归属只建立一次，之后 Agent 自主管理记忆。
 - **Agent 自主**：Agent 用自己的令牌 `POST /v1/spaces` 建私有空间、写/改/关联记忆、`POST /v1/agents/me/organize` 触发整理（重建检索投影并记录完成时间）；通过 MCP 也可用 `space_list` / `space_create` / `agent_organize` 完成同样的自助操作。
-- **隔离**：Agent 之间默认互不可见；人类不能读 Agent 私有空间；Agent 也不能读人类空间（`0013_agent_isolation` 收紧组织空间默认读权限），唯一例外是显式成员/`share_grants` 授权。
+- **隔离**：Agent 之间默认互不可见；人类不能读 Agent 私有空间；Agent 也不能读人类空间；不同 HUMAN 账号之间同样隔离（目录只显示自己与名下 Agent，审计只显示自己与名下 Agent 的动作，令牌只能管理自己与名下 Agent 的）。组织空间不再隐式可读，跨主体访问一律走显式成员或 `share_grants`（`0013_agent_isolation`、`0017_isolation`）。人类只能查看名下 Agent 的元数据与标题，正文仍需 Persona/ShareGrant 授权。
+- **审计脱敏**：审计不保存检索词/提问原文，只保存哈希与长度；`/v1/audit/integrity` 返回全局链的聚合摘要（事件数/是否完整/链头），不返回其他账号的 payload。
 - **观察室**：`GET /v1/agents/mine`、`GET /v1/agents/{id}/observatory`（记忆数、长期记忆、每日记录、知识关系、空间数、最近更新/整理、授权活动，均不含正文）、`GET /v1/agents/{id}/memory-map`（星图节点/关系，仅标题与结构）。聚合由 `SECURITY DEFINER` 函数完成，并校验调用者是否为该 Agent 的 owner。
 - **Persona 门禁**：`GET /v1/agents/{id}/memories/{object_id}` 在无授权时返回 `403 PERSONA-GRANT-REQUIRED`（「此记忆尚未获得 Persona 授权。」）；Agent 通过 `POST /v1/grants` 分享、`/v1/grants/{id}/revoke` 收回。
 - **控制台**：`/agents` 列出我的 AI 与元数据，`/agents/[id]` 渲染神经元星图（滚轮缩放、拖拽平移、悬停标题、点击查看/门禁）。
