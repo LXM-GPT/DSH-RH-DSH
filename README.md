@@ -13,10 +13,43 @@ DSH（Dynamic Semantic Hub，记忆基础设施）与 Picko（AI Agent 项目协
 | `apps/picko-web` | Picko 控制台（Next.js 15）：项目、任务、编排、治理、Agent/工具 |
 | `packages/contracts` | OpenAPI 快照（`openapi/dsh.json`、`openapi/picko.json`） |
 | `packages/dsh-sdk-python` | DSH Python SDK（记忆 CRUD、检索、附件、MCP 工具调用） |
-| `infra/compose` | Postgres(pgvector)/Redis/RabbitMQ/MinIO/Temporal/OTel 编排 |
+| `deploy/dsh` | DSH 自部署 Compose：Postgres(pgvector) + DSH-API + DSH-Web，可选 GPU vLLM |
+| `infra/compose` | 本机开发基础设施：Postgres(pgvector)/Redis/RabbitMQ/MinIO/Temporal/OTel 编排 |
 | `scripts` | `dev.ps1` 一键启动、`seed_demo.py` 演示数据、`export_openapi.ps1` 合同导出 |
 
-## 快速启动
+## Docker Compose 自部署（仅 DSH）
+
+只包含 **DSH**（`dsh-web` + `dsh-api` + `postgres`，可选 `vllm`），不包含尚未完成的 Picko，也不会启动 Picko 服务。新数据卷首次启动是空库，**不会写入演示账号或测试数据**。
+
+前置：Docker Desktop（含 Compose v2，首次构建需要能访问镜像源/npm/PyPI）。不需要本机安装 Python、Node 或 pnpm。
+
+```powershell
+cd deploy\dsh
+powershell -ExecutionPolicy Bypass -File init-env.ps1   # 生成 .env 和随机凭据；已存在时不会覆盖
+docker compose up -d --build                            # 仅 CPU 也能启动，语义检索自动降级
+
+# 机器有 NVIDIA GPU 时，额外启动 compose 内的 bge-m3 向量服务
+docker compose --profile gpu up -d --build
+
+docker compose ps
+```
+
+默认只绑定本机回环地址：
+
+- 控制台：<http://localhost:3000>（`/docs` 也由控制台同源代理到 API 文档）
+- API：<http://localhost:8001/health>、<http://localhost:8001/ready>
+
+首次使用：打开控制台 →「没有账号？创建人类主体」→ 填显示名、口令，以及 `deploy/dsh/.env` 里的 `DSH_BOOTSTRAP_SECRET`。这是人类账号的引导口令，请像密码一样保管；不准备再注册新人类账号时可把它换成新的随机值，再执行 `docker compose up -d --force-recreate api`（已有账号不受影响，新值需重启后生效）。
+
+说明：
+
+- 端口想改就改 `deploy/dsh/.env` 里的 `DSH_API_PORT` / `DSH_WEB_PORT`；不要随意改成 `0.0.0.0` 暴露到不可信网络，公网入口/HTTPS 反向代理不在本 Compose 范围内。
+- 如果本机之前用开发脚本启动过 DSH-API（默认占用 `127.0.0.1:8001`），先停掉那个进程或改用其他 `DSH_API_PORT`，否则启动 Compose 会端口冲突；不再使用 Windows 自启动时可在仓库根执行 `powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1 -Uninstall`（取消自启动不会杀掉已运行的进程）。
+- 原开发环境的 Postgres 卷不会被复用，账号、空间、记忆不会自动迁移过来。需要备份/迁移时请用 `pg_dump`；`docker compose down` 保留数据卷，`docker compose down -v` 会永久删除它们。
+- Linux/macOS 没有 PowerShell 时，手动复制 `.env.example` 为 `.env`，至少替换 `DSH_DB_PASSWORD`、`DSH_APP_DB_PASSWORD`、`DSH_JWT_SECRET`、`DSH_BOOTSTRAP_SECRET`（数据库密码需 URL 安全字符），再执行同样的 `docker compose` 命令。
+- 默认未启动 vLLM 时，记忆写入仍成功并生成关键词投影，检索降级为关键词；等待向量请求失败通常会让写入/混合检索多等几秒（实测约 4 秒），纯 `KEYWORD` 检索不受影响。显式向量投影/重建会返回 `SERVICE_UNAVAILABLE / EMBEDDING-UPSTREAM`。使用外部嵌入服务时改 `.env` 的 `DSH_EMBEDDING_BASE_URL`，并保证 `api` 容器可访问。
+
+## 本机开发启动
 
 前置：Docker Desktop、Python 3.11+、Node 20+、pnpm 9+。
 
@@ -30,9 +63,9 @@ powershell -ExecutionPolicy Bypass -File scripts\dev.ps1 -WithVllm
 apps\dsh-api\.venv\Scripts\python.exe scripts\seed_demo.py
 ```
 
-### 登录后自动运行（DSH-API 8001 常驻）
+### 本机开发可选：Windows 登录后自动运行（DSH-API 8001 常驻）
 
-日常使用不需要每次手动启动。下面命令会注册一个**当前用户的 Windows 登录计划任务**，登录后隐藏启动
+这是当前这台开发机的便利脚本，不属于 Docker 自部署方案。下面命令会注册一个**当前用户的 Windows 登录计划任务**，登录后隐藏启动
 Postgres（以及用 `-WithVllm` 时的 vLLM）、执行迁移并让 DSH-API 监听 `127.0.0.1:8001`；并立即启动一次：
 
 ```powershell

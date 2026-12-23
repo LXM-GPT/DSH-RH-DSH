@@ -98,9 +98,14 @@ export function Shell({ children }: { children: React.ReactNode }) {
 }
 
 function apiHost() {
-  try {
-    return new URL(process.env.NEXT_PUBLIC_DSH_API_BASE_URL ?? "http://localhost:8001").host;
-  } catch {
-    return "localhost:8001";
+  const configured = process.env.NEXT_PUBLIC_DSH_API_BASE_URL;
+  if (configured) {
+    try {
+      return new URL(configured).host;
+    } catch {
+      // 配置不是合法 URL 时退回同源显示。
+    }
   }
+  if (typeof window !== "undefined") return window.location.host;
+  return "同源代理";
 }

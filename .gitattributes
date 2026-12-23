@@ -1,0 +1,4 @@
+# Shell scripts and container definitions must keep LF even on Windows checkouts.
+*.sh text eol=lf
+Dockerfile text eol=lf
+*.yaml text eol=lf

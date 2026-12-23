@@ -12,7 +12,7 @@ export default function LoginPage() {
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
-  const [bootstrap, setBootstrap] = useState("dsh_local_bootstrap");
+  const [bootstrap, setBootstrap] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -83,8 +83,8 @@ export default function LoginPage() {
                   <Field label="显示名">
                     <Input value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="例如 rico" required />
                   </Field>
-                  <Field label="引导口令" hint="默认 dsh_local_bootstrap，生产环境务必替换">
-                    <Input value={bootstrap} onChange={(e) => setBootstrap(e.target.value)} required />
+                  <Field label="引导口令" hint="部署时设置的 DSH_BOOTSTRAP_SECRET；本地开发默认 dsh_local_bootstrap">
+                    <Input value={bootstrap} onChange={(e) => setBootstrap(e.target.value)} placeholder="部署环境变量 DSH_BOOTSTRAP_SECRET" required />
                   </Field>
                 </>
               )}
@@ -118,7 +118,7 @@ export default function LoginPage() {
           </Card>
 
           <p className="mt-6 text-center text-xs text-ink-faint">
-            后端 API：<span className="font-mono">{api.base}</span>
+            后端 API：<span className="font-mono">{api.base || "同源代理"}</span>
             {" · "}
             <Link className="text-primary-strong hover:underline" href={`${api.base}/docs`} target="_blank">
               OpenAPI 文档

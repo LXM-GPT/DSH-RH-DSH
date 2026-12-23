@@ -1,0 +1,118 @@
+name: dsh-rh-dsh
+
+x-dsh-api-environment: &dsh-api-environment
+  ENVIRONMENT: ${DSH_ENVIRONMENT:-production}
+  DSH_DATABASE_URL: postgresql+psycopg://dsh:${DSH_DB_PASSWORD:?set DSH_DB_PASSWORD in deploy/dsh/.env}@postgres:5432/dsh
+  DSH_APP_DATABASE_URL: postgresql+psycopg://dsh_app:${DSH_APP_DB_PASSWORD:?set DSH_APP_DB_PASSWORD in deploy/dsh/.env}@postgres:5432/dsh
+  DSH_JWT_SECRET: ${DSH_JWT_SECRET:?set DSH_JWT_SECRET in deploy/dsh/.env}
+  DSH_BOOTSTRAP_SECRET: ${DSH_BOOTSTRAP_SECRET:?set DSH_BOOTSTRAP_SECRET in deploy/dsh/.env}
+  DSH_TIMEZONE: ${DSH_TIMEZONE:-Asia/Shanghai}
+  DSH_ASSET_DIR: /data/assets
+  DSH_EMBEDDING_BASE_URL: ${DSH_EMBEDDING_BASE_URL:-http://vllm:8000/v1}
+  DSH_EMBEDDING_MODEL: ${DSH_EMBEDDING_MODEL:-BAAI/bge-m3}
+  DSH_EMBEDDING_API_KEY: ${DSH_EMBEDDING_API_KEY:-}
+  DSH_EMBEDDING_DIM: ${DSH_EMBEDDING_DIM:-1024}
+  DSH_EMBEDDING_TIMEOUT_SECONDS: ${DSH_EMBEDDING_TIMEOUT_SECONDS:-60}
+  DSH_AUTO_PROJECT_ON_WRITE: ${DSH_AUTO_PROJECT_ON_WRITE:-true}
+  DSH_EMBEDDING_AUTO_TIMEOUT_SECONDS: ${DSH_EMBEDDING_AUTO_TIMEOUT_SECONDS:-5}
+  DSH_LIFECYCLE_INTERVAL_SECONDS: ${DSH_LIFECYCLE_INTERVAL_SECONDS:-300}
+  DSH_CHAT_BASE_URL: ${DSH_CHAT_BASE_URL:-http://vllm:8000/v1}
+  DSH_CHAT_MODEL: ${DSH_CHAT_MODEL:-Qwen/Qwen3-8B}
+  DSH_CHAT_API_KEY: ${DSH_CHAT_API_KEY:-}
+  DSH_CHAT_TIMEOUT_SECONDS: ${DSH_CHAT_TIMEOUT_SECONDS:-90}
+  DSH_WEBHOOK_ALLOW_PRIVATE: ${DSH_WEBHOOK_ALLOW_PRIVATE:-false}
+  OTEL_SDK_DISABLED: "true"
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: dsh
+      POSTGRES_PASSWORD: ${DSH_DB_PASSWORD:?set DSH_DB_PASSWORD in deploy/dsh/.env}
+      POSTGRES_DB: dsh
+      DSH_APP_DB_PASSWORD: ${DSH_APP_DB_PASSWORD:?set DSH_APP_DB_PASSWORD in deploy/dsh/.env}
+      TZ: ${DSH_TIMEZONE:-Asia/Shanghai}
+    volumes:
+      - dsh_pgdata:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dsh -d dsh"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ../../apps/dsh-api
+    image: dsh-rh-api:local
+    environment:
+      <<: *dsh-api-environment
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${DSH_API_BIND_IP:-127.0.0.1}:${DSH_API_PORT:-8001}:8001"
+    volumes:
+      - dsh_assets:/data/assets
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ../..
+      dockerfile: apps/dsh-web/Dockerfile
+      args:
+        DSH_API_INTERNAL_URL: http://api:8001
+    image: dsh-rh-web:local
+    environment:
+      NODE_ENV: production
+      HOSTNAME: 0.0.0.0
+      PORT: "3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${DSH_WEB_BIND_IP:-127.0.0.1}:${DSH_WEB_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    restart: unless-stopped
+
+  vllm:
+    profiles: ["gpu"]
+    image: vllm/vllm-openai:v0.6.6
+    command: ["--model", "BAAI/bge-m3", "--served-model-name", "BAAI/bge-m3", "--task", "embed"]
+    environment:
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
+    volumes:
+      - dsh_vllm_cache:/root/.cache/huggingface
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+volumes:
+  dsh_pgdata:
+  dsh_assets:
+  dsh_vllm_cache:

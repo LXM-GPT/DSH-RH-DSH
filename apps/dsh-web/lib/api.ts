@@ -1,6 +1,8 @@
 export type Json = Record<string, any>;
 
-const BASE = process.env.NEXT_PUBLIC_DSH_API_BASE_URL ?? "http://localhost:8001";
+// 默认留空 = 同源代理（见 next.config.ts rewrites），由 Next 服务端转发到 DSH-API。
+// 只有明确需要浏览器直连独立 API 域名时才设置 NEXT_PUBLIC_DSH_API_BASE_URL。
+const BASE = process.env.NEXT_PUBLIC_DSH_API_BASE_URL ?? "";
 const ACCESS_KEY = "dsh.access_token";
 const REFRESH_KEY = "dsh.refresh_token";
 
