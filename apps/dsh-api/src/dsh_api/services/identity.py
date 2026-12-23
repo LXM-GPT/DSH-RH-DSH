@@ -32,44 +32,31 @@ def create_principal(
     owner_principal_id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
     exists = session.execute(
-        text("SELECT 1 FROM dsh.principals WHERE lower(display_name) = lower(:n)"),
+        text("SELECT dsh.principal_name_exists(:n)"),
         {"n": display_name},
     ).scalar()
     if exists:
         raise error("CONFLICT", "显示名已被占用", "PRINCIPAL-EXISTS")
-    principal_id = session.execute(
-        text(
-            """
-            INSERT INTO dsh.principals(principal_type, display_name, scopes)
-            VALUES (:t, :n, :s)
-            RETURNING principal_id, principal_type, display_name, status, created_at
-            """
-        ),
-        {
-            "t": principal_type,
-            "n": display_name,
-            "s": security.normalize_scopes(scopes, DEFAULT_SCOPES[principal_type]),
-        },
-    ).mappings().one()
+    # 不用 INSERT ... RETURNING：新 Agent 在建立归属前对创建者还不可见，
+    # RETURNING 会被 principals 的 SELECT RLS 拦截；ID 由应用生成。
+    new_principal_id = uuid.uuid4()
+    effective_scopes = security.normalize_scopes(scopes, DEFAULT_SCOPES[principal_type])
     session.execute(
         text(
             """
-            INSERT INTO dsh.principal_credentials(principal_id, password_hash)
-            VALUES (:p, :h)
+            INSERT INTO dsh.principals(principal_id, principal_type, display_name, scopes)
+            VALUES (:id, :t, :n, :s)
             """
         ),
-        {"p": str(principal_id["principal_id"]), "h": security.hash_password(password)},
+        {
+            "id": str(new_principal_id),
+            "t": principal_type,
+            "n": display_name,
+            "s": effective_scopes,
+        },
     )
-    common.audit(
-        session,
-        "principal.created",
-        actor or principal_id["principal_id"],
-        "PRINCIPAL",
-        principal_id["principal_id"],
-        {"principal_type": principal_type, "display_name": display_name},
-    )
-    # Agent/Persona 首次接入即绑定人类归属：之后它可自主建空间，但归属不变
-    if owner_principal_id and principal_type in ("AGENT", "PERSONA"):
+    # 先建立归属，再写口令凭证：凭证表的 RLS 按“本人或名下主体”放行
+    if owner_principal_id and principal_type in ("AGENT", "PERSONA", "SERVICE"):
         session.execute(
             text(
                 """
@@ -78,11 +65,37 @@ def create_principal(
                 ON CONFLICT (agent_principal_id) DO NOTHING
                 """
             ),
-            {"a": str(principal_id["principal_id"]), "o": str(owner_principal_id)},
+            {"a": str(new_principal_id), "o": str(owner_principal_id)},
         )
+    session.execute(
+        text(
+            """
+            INSERT INTO dsh.principal_credentials(principal_id, password_hash)
+            VALUES (:p, :h)
+            """
+        ),
+        {"p": str(new_principal_id), "h": security.hash_password(password)},
+    )
+    common.audit(
+        session,
+        "principal.created",
+        actor or new_principal_id,
+        "PRINCIPAL",
+        new_principal_id,
+        {"principal_type": principal_type, "display_name": display_name},
+    )
+    principal_id = session.execute(
+        text(
+            """
+            SELECT principal_id, principal_type, display_name, status, created_at
+            FROM dsh.principals WHERE principal_id = :id
+            """
+        ),
+        {"id": str(new_principal_id)},
+    ).mappings().one()
     result = dict(principal_id)
     result["owner_principal_id"] = str(owner_principal_id) if owner_principal_id else None
-    result["scopes"] = security.normalize_scopes(scopes, DEFAULT_SCOPES[principal_type])
+    result["scopes"] = effective_scopes
     return result
 
 

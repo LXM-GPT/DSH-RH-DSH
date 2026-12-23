@@ -3,14 +3,42 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from ..errors import error
+from ..config import settings
+from ..errors import AppError, error
 from . import common
+
+logger = logging.getLogger(__name__)
+
+
+def _auto_project(session: Session, actor: uuid.UUID, object_id: uuid.UUID, version_no: int) -> None:
+    """写入后自动生成检索投影；投影/Embedding 失败不阻断记忆保存。"""
+    if not settings.dsh_auto_project_on_write:
+        return
+    from . import retrieval
+
+    try:
+        with session.begin_nested():
+            retrieval.project_object(
+                session,
+                actor,
+                object_id,
+                version_no,
+                allow_embedding_failure=True,
+                embedding_timeout=settings.dsh_embedding_auto_timeout_seconds,
+            )
+    except AppError as exc:
+        logger.warning(
+            "自动投影跳过 object=%s reason=%s", object_id, exc.constraint or exc.error_code
+        )
+    except Exception:  # noqa: BLE001 - 投影失败不影响权威记忆写入
+        logger.exception("自动投影失败 object=%s", object_id)
 
 OBJECT_WITH_VERSION_SQL = """
 SELECT o.object_id, o.space_id, o.object_type, o.title, o.owner_principal_id, o.status,
@@ -135,6 +163,7 @@ def create_object(
     )
     source_type = "AGENT_OUTPUT" if actor_type in ("AGENT", "PERSONA") else "USER_INPUT"
     _insert_provenance(session, actor, object_id, 1, source_type, f"principal:{actor}", None, payload.confidence)
+    _auto_project(session, actor, object_id, 1)
 
     common.audit(session, "memory_object.created", actor, "OBJECT", object_id,
                  {"space_id": str(payload.space_id), "object_type": payload.object_type,
@@ -259,6 +288,7 @@ def append_version(
     source_type = "AGENT_OUTPUT" if actor_type in ("AGENT", "PERSONA") else "USER_INPUT"
     _insert_provenance(session, actor, object_id, new_version, source_type, f"principal:{actor}", None,
                        payload.confidence)
+    _auto_project(session, actor, object_id, new_version)
 
     common.audit(session, "memory_object.version_appended", actor, "OBJECT", object_id,
                  {"version_no": new_version, "content_hash": common.content_hash(normalized)})
@@ -368,6 +398,7 @@ def publish_object(
         ),
         {"f": str(new_id), "t": str(object_id), "b": str(actor)},
     )
+    _auto_project(session, actor, new_id, 1)
     common.audit(session, "memory_object.published", actor, "OBJECT", new_id,
                  {"source_object_id": str(object_id), "target_space_id": str(target_space_id)})
     common.emit_outbox(session, "memory.object.published", "OBJECT", new_id,

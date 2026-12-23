@@ -1,4 +1,4 @@
-﻿"""DSH 核心能力验收用例：身份、空间隔离、版本、溯源、权限、检索、删除、审计、MCP。"""
+"""DSH 核心能力验收用例：身份、空间隔离、版本、溯源、权限、检索、删除、审计、MCP。"""
 
 from __future__ import annotations
 
@@ -215,7 +215,7 @@ def test_deletion_four_phase_flow(client: TestClient) -> None:
 
     planned = client.post(f"/v1/deletions/{request_id}/plan", headers=headers)
     assert planned.status_code == 201
-    assert len(planned.json()["items"]) == 5
+    assert len(planned.json()["items"]) == 6
 
     executed = client.post(f"/v1/deletions/{request_id}/execute", headers=headers)
     assert executed.status_code == 201, executed.text

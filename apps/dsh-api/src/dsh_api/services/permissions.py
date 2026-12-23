@@ -18,7 +18,11 @@ def create_grant(session: Session, actor: uuid.UUID, payload: Any) -> dict[str, 
     if not common.can_admin(session, payload.resource_kind, payload.resource_id):
         raise error("NOT_AUTHORIZED", "只有资源管理者可以授权", "CANNOT_ACCESS")
     grantee = session.execute(
-        text("SELECT status FROM dsh.principals WHERE principal_id = :p"),
+        text(
+            """
+            SELECT status FROM dsh.principal_directory_card(:p)
+            """
+        ),
         {"p": str(payload.grantee_principal_id)},
     ).scalar_one_or_none()
     if grantee is None:

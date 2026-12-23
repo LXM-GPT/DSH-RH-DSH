@@ -143,7 +143,7 @@ def set_agent_binding(session: Session, actor: uuid.UUID, agent_id: uuid.UUID, p
     if not common.can_manage_principal(session, agent_id):
         raise error("NOT_AUTHORIZED", "只有 Agent 自身或其人类所有者可以变更绑定", "CANNOT-ACCESS")
     target_type = session.execute(
-        text("SELECT principal_type FROM dsh.principals WHERE principal_id = :p"),
+        text("SELECT principal_type FROM dsh.principal_directory_card(:p)"),
         {"p": str(agent_id)},
     ).scalar_one_or_none()
     if target_type not in ("AGENT", "PERSONA"):

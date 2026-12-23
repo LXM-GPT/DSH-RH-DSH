@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 import uuid
@@ -15,6 +16,7 @@ from ..errors import AppError, error
 from . import common, objects
 
 CHUNK_SIZE = 600
+logger = logging.getLogger(__name__)
 
 
 def _vector_literal(vector: list[float]) -> str:
@@ -43,7 +45,50 @@ def _chunks(content: str) -> list[str]:
     return chunks
 
 
-def project_object(session: Session, actor: uuid.UUID, object_id: uuid.UUID, version_no: int | None) -> dict[str, Any]:
+def _insert_embeddings(
+    session: Session,
+    object_id: uuid.UUID,
+    segment_ids: list[uuid.UUID],
+    segments: list[str],
+    timeout_seconds: float | None,
+) -> str:
+    vectors, model = embedding.embed_many(segments, timeout_seconds=timeout_seconds)
+    for segment_id, vector in zip(segment_ids, vectors, strict=True):
+        session.execute(
+            text(
+                """
+                INSERT INTO dsh.embedding_records(segment_id, object_id, model, dimension, vector)
+                VALUES (:s, :o, :m, :d, CAST(:v AS vector))
+                ON CONFLICT (segment_id, model) DO UPDATE SET vector = EXCLUDED.vector
+                """
+            ),
+            {
+                "s": str(segment_id),
+                "o": str(object_id),
+                "m": model,
+                "d": len(vector),
+                "v": _vector_literal(vector),
+            },
+        )
+    return model
+
+
+def project_object(
+    session: Session,
+    actor: uuid.UUID,
+    object_id: uuid.UUID,
+    version_no: int | None,
+    *,
+    allow_embedding_failure: bool = False,
+    embedding_timeout: float | None = None,
+    embed: bool = True,
+) -> dict[str, Any]:
+    """重建对象投影。
+
+    文本分段总是生成（关键词检索立即可用）；向量化是可选步骤。
+    写入路径传 allow_embedding_failure=True，vLLM 不可用不会影响记忆保存；
+    显式投影/重建保持严格模式（向量失败则报错）。
+    """
     obj = objects.get_object(session, object_id)
     if not common.can_write(session, "OBJECT", object_id):
         raise error("NOT_AUTHORIZED", "不能为无权写入的对象建立检索投影", "CANNOT_ACCESS")
@@ -53,14 +98,11 @@ def project_object(session: Session, actor: uuid.UUID, object_id: uuid.UUID, ver
     if not content_text.strip():
         raise error("VALIDATION_FAILED", "内容为空，无法建立投影", "EMPTY-CONTENT")
 
+    provider_name = embedding.get_provider().name
+    # 同一对象只保留当前版本的投影，避免旧版本内容污染检索
     session.execute(
-        text(
-            """
-            DELETE FROM dsh.retrieval_documents
-            WHERE object_id = :o AND version_no = :v
-            """
-        ),
-        {"o": str(object_id), "v": target_version},
+        text("DELETE FROM dsh.retrieval_documents WHERE object_id = :o"),
+        {"o": str(object_id)},
     )
     document_id = session.execute(
         text(
@@ -77,7 +119,7 @@ def project_object(session: Session, actor: uuid.UUID, object_id: uuid.UUID, ver
             "s": str(obj["space_id"]),
             "p": str(actor),
             "c": content_text,
-            "m": embedding.get_provider().name,
+            "m": provider_name,
         },
     ).scalar_one()
 
@@ -103,36 +145,55 @@ def project_object(session: Session, actor: uuid.UUID, object_id: uuid.UUID, ver
             ).scalar_one()
         )
 
-    # vLLM 支持批量输入，一次请求完成全部切片向量化
-    vectors, model = embedding.embed_many(segments)
-    for segment_id, vector in zip(segment_ids, vectors, strict=True):
-        session.execute(
-            text(
-                """
-                INSERT INTO dsh.embedding_records(segment_id, object_id, model, dimension, vector)
-                VALUES (:s, :o, :m, :d, CAST(:v AS vector))
-                ON CONFLICT (segment_id, model) DO UPDATE SET vector = EXCLUDED.vector
-                """
-            ),
-            {
-                "s": str(segment_id),
-                "o": str(object_id),
-                "m": model,
-                "d": len(vector),
-                "v": _vector_literal(vector),
-            },
-        )
+    embedded = False
+    model_name = provider_name
+    if embed and segments:
+        try:
+            if allow_embedding_failure:
+                with session.begin_nested():
+                    model_name = _insert_embeddings(
+                        session, object_id, segment_ids, segments, embedding_timeout
+                    )
+                embedded = True
+            else:
+                model_name = _insert_embeddings(
+                    session, object_id, segment_ids, segments, embedding_timeout
+                )
+                embedded = True
+        except Exception as exc:  # noqa: BLE001 - 向量失败不应阻断权威内容与关键词投影
+            if not allow_embedding_failure:
+                raise
+            logger.warning(
+                "投影向量化失败，保留关键词分段 object=%s error=%s", object_id, type(exc).__name__
+            )
 
-    common.audit(session, "retrieval.projection_built", actor, "OBJECT", object_id,
-                 {"version_no": target_version, "segments": len(segments)})
-    common.emit_outbox(session, "retrieval.document.projected", "OBJECT", object_id,
-                       {"version_no": target_version, "segments": len(segments)})
+    common.audit(
+        session,
+        "retrieval.projection_built",
+        actor,
+        "OBJECT",
+        object_id,
+        {
+            "version_no": target_version,
+            "segments": len(segments),
+            "embedded": embedded,
+            "embedding_model": model_name if embedded else None,
+        },
+    )
+    common.emit_outbox(
+        session,
+        "retrieval.document.projected",
+        "OBJECT",
+        object_id,
+        {"version_no": target_version, "segments": len(segments), "embedded": embedded},
+    )
     return {
         "document_id": document_id,
         "object_id": object_id,
         "version_no": target_version,
         "segments": len(segments),
-        "embedding_model": embedding.get_provider().name,
+        "embedded": embedded,
+        "embedding_model": model_name if embedded else None,
     }
 
 
@@ -163,7 +224,7 @@ def _filter_params(payload: Any) -> dict[str, Any]:
 
 
 def _vector_hits(
-    session: Session, query_vector: list[float], limit: int, payload: Any
+    session: Session, query_vector: list[float], limit: int, payload: Any, model: str
 ) -> dict[uuid.UUID, dict[str, Any]]:
     rows = session.execute(
         text(
@@ -173,12 +234,21 @@ def _vector_hits(
             FROM dsh.embedding_records e
             JOIN dsh.retrieval_segments s ON s.segment_id = e.segment_id
             JOIN dsh.memory_objects o ON o.object_id = s.object_id
+            JOIN dsh.retrieval_documents d
+              ON d.document_id = s.document_id
+             AND d.version_no = o.current_version_no
             WHERE {_FILTER_SQL}
+              AND e.model = :model
             ORDER BY e.vector <=> CAST(:v AS vector)
             LIMIT :n
             """
         ),
-        {**_filter_params(payload), "v": _vector_literal(query_vector), "n": limit},
+        {
+            **_filter_params(payload),
+            "v": _vector_literal(query_vector),
+            "n": limit,
+            "model": model,
+        },
     ).mappings().all()
     return {
         row["segment_id"]: {
@@ -217,7 +287,11 @@ def _keyword_hits(
     # tsvector 使用 simple 词典，中文分词效果有限，因此并上 ILIKE 子串匹配兜底。
     # 过滤条件下推到候选阶段，避免“先取全局 top-N 再按空间过滤”导致漏召回。
     tokens = _keyword_tokens(query)
-    likes = [f"%{token}%" for token in tokens] or [f"%{query}%"]
+    escaped = [
+        token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        for token in (tokens or [query])
+    ]
+    likes = [f"%{token}%" for token in escaped]
     rows = session.execute(
         text(
             f"""
@@ -225,6 +299,9 @@ def _keyword_hits(
                 SELECT s.segment_id, s.object_id, s.content_text, s.tsv
                 FROM dsh.retrieval_segments s
                 JOIN dsh.memory_objects o ON o.object_id = s.object_id
+                JOIN dsh.retrieval_documents d
+                  ON d.document_id = s.document_id
+                 AND d.version_no = o.current_version_no
                 WHERE {_FILTER_SQL}
             ), matched AS (
                 SELECT segment_id, object_id, content_text,
@@ -263,10 +340,11 @@ def search(session: Session, actor: uuid.UUID, payload: Any) -> dict[str, Any]:
 
     effective_mode = payload.mode
     degraded = False
+    query_model = ""
     merged: dict[uuid.UUID, dict[str, Any]] = {}
     if payload.mode in ("VECTOR", "HYBRID"):
         try:
-            query_vector, _ = embedding.embed(payload.query)
+            query_vector, query_model = embedding.embed(payload.query)
         except AppError as exc:
             if payload.mode == "HYBRID" and (
                 exc.constraint == "EMBEDDING-UPSTREAM" or exc.error_code == "SERVICE_UNAVAILABLE"
@@ -278,7 +356,9 @@ def search(session: Session, actor: uuid.UUID, payload: Any) -> dict[str, Any]:
             else:
                 raise
         if query_vector:
-            merged.update(_vector_hits(session, query_vector, candidate_limit, payload))
+            merged.update(
+                _vector_hits(session, query_vector, candidate_limit, payload, query_model)
+            )
     if effective_mode in ("KEYWORD", "HYBRID"):
         for segment_id, hit in _keyword_hits(
             session, payload.query, candidate_limit, payload
@@ -379,7 +459,9 @@ def search(session: Session, actor: uuid.UUID, payload: Any) -> dict[str, Any]:
     }
 
 
-def rebuild_space_embeddings(session: Session, actor: uuid.UUID, space_id: uuid.UUID) -> dict[str, Any]:
+def rebuild_space_embeddings(
+    session: Session, actor: uuid.UUID, space_id: uuid.UUID, *, allow_embedding_failure: bool = False
+) -> dict[str, Any]:
     """批量重建空间内所有对象投影（用于维护与嵌入模型切换）。"""
     if not common.can_admin(session, "SPACE", space_id):
         raise error("NOT_AUTHORIZED", "需要空间管理权限", "SPACE-FORBIDDEN")
@@ -393,7 +475,27 @@ def rebuild_space_embeddings(session: Session, actor: uuid.UUID, space_id: uuid.
         {"s": str(space_id)},
     ).scalars().all()
     built = 0
+    skipped: list[dict[str, str]] = []
     for object_id in object_ids:
-        project_object(session, actor, object_id, None)
-        built += 1
-    return {"space_id": str(space_id), "rebuilt": built}
+        try:
+            with session.begin_nested():
+                project_object(
+                    session,
+                    actor,
+                    object_id,
+                    None,
+                    allow_embedding_failure=allow_embedding_failure,
+                )
+            built += 1
+        except AppError as exc:
+            if not allow_embedding_failure:
+                raise
+            skipped.append(
+                {"object_id": str(object_id), "reason": exc.constraint or exc.error_code}
+            )
+        except Exception:  # noqa: BLE001 - 单个对象失败不影响整个空间
+            if not allow_embedding_failure:
+                raise
+            logger.exception("rebuild projection failed object=%s", object_id)
+            skipped.append({"object_id": str(object_id), "reason": "INTERNAL_ERROR"})
+    return {"space_id": str(space_id), "rebuilt": built, "skipped": skipped}

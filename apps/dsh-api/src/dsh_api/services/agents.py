@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from typing import Any
 
@@ -11,6 +12,8 @@ from sqlalchemy.orm import Session
 
 from ..errors import AppError, error
 from . import common, objects, retrieval
+
+logger = logging.getLogger(__name__)
 
 PERSONA_MESSAGE = "此记忆尚未获得 Persona 授权。"
 
@@ -27,7 +30,7 @@ def claim(session: Session, actor: uuid.UUID, agent_id: uuid.UUID) -> dict[str, 
         text(
             """
             SELECT principal_id, principal_type, display_name, status
-            FROM dsh.principals WHERE principal_id = :a
+            FROM dsh.principal_directory_card(:a)
             """
         ),
         {"a": str(agent_id)},
@@ -37,7 +40,7 @@ def claim(session: Session, actor: uuid.UUID, agent_id: uuid.UUID) -> dict[str, 
     if row["principal_type"] not in ("AGENT", "PERSONA"):
         raise error("VALIDATION_FAILED", "只能认领 AGENT / PERSONA 主体", "AGENT-TYPE")
     existing = session.execute(
-        text("SELECT owner_principal_id FROM dsh.agent_owners WHERE agent_principal_id = :a"),
+        text("SELECT dsh.agent_owner_of(:a)"),
         {"a": str(agent_id)},
     ).scalar_one_or_none()
     if existing and str(existing) != str(actor):
@@ -160,10 +163,31 @@ def organize(session: Session, actor: uuid.UUID, agent_id: uuid.UUID) -> dict[st
     skipped: list[dict[str, str]] = []
     for space in spaces:
         try:
-            result = retrieval.rebuild_space_embeddings(session, actor, space["space_id"])
+            with session.begin_nested():
+                result = retrieval.rebuild_space_embeddings(
+                    session,
+                    actor,
+                    space["space_id"],
+                    allow_embedding_failure=True,
+                )
             projected += int(result.get("rebuilt", 0))
+            for item in result.get("skipped", []):
+                skipped.append(
+                    {
+                        "space_id": str(space["space_id"]),
+                        "reason": f"object:{item.get('object_id')}:{item.get('reason')}",
+                    }
+                )
         except AppError as exc:
-            skipped.append({"space_id": str(space["space_id"]), "reason": exc.constraint or exc.code})
+            skipped.append(
+                {
+                    "space_id": str(space["space_id"]),
+                    "reason": exc.constraint or exc.error_code,
+                }
+            )
+        except Exception:  # noqa: BLE001 - 单个空间失败不污染整个整理事务
+            logger.exception("agent organize space failed space=%s", space["space_id"])
+            skipped.append({"space_id": str(space["space_id"]), "reason": "INTERNAL_ERROR"})
 
     object_count = session.execute(
         text(

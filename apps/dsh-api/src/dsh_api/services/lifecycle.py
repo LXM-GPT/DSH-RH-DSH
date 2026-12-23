@@ -12,8 +12,7 @@ from ..errors import error
 from . import common, objects
 
 
-def expire_due(session: Session, actor: uuid.UUID) -> dict[str, Any]:
-    """把已过有效期但仍为 ACTIVE 的对象归档（D10.5 / D10.6 / D10.10）。"""
+def _expire_rows(session: Session, actor_for_row) -> dict[str, Any]:
     rows = session.execute(
         text(
             """
@@ -21,12 +20,12 @@ def expire_due(session: Session, actor: uuid.UUID) -> dict[str, Any]:
             SET status = 'ARCHIVED', updated_at = now()
             WHERE status = 'ACTIVE'
               AND expires_at IS NOT NULL AND expires_at <= now()
-            RETURNING object_id, title
+            RETURNING object_id, title, owner_principal_id
             """
         )
     ).mappings().all()
     for row in rows:
-        common.audit(session, "memory_object.expired", actor, "OBJECT", row["object_id"],
+        common.audit(session, "memory_object.expired", actor_for_row(row), "OBJECT", row["object_id"],
                      {"title": row["title"], "reason": "LIFECYCLE_EXPIRED"})
         session.execute(
             text(
@@ -38,7 +37,22 @@ def expire_due(session: Session, actor: uuid.UUID) -> dict[str, Any]:
             ),
             {"o": str(row["object_id"])},
         )
-    return {"expired": len(rows), "objects": [dict(r) for r in rows]}
+    return {
+        "expired": len(rows),
+        "objects": [
+            {"object_id": row["object_id"], "title": row["title"]} for row in rows
+        ],
+    }
+
+
+def expire_due(session: Session, actor: uuid.UUID) -> dict[str, Any]:
+    """把已过有效期但仍为 ACTIVE 的对象归档（D10.5 / D10.6 / D10.10）。"""
+    return _expire_rows(session, lambda row: actor)
+
+
+def expire_due_global(session: Session) -> dict[str, Any]:
+    """后台巡检入口：跨主体归档到期对象，审计记在对象所有者名下。"""
+    return _expire_rows(session, lambda row: row["owner_principal_id"])
 
 
 def restore_object(session: Session, actor: uuid.UUID, object_id: uuid.UUID) -> dict[str, Any]:
@@ -72,7 +86,12 @@ def transfer_ownership(
     if new_owner_principal_id == obj["owner_principal_id"]:
         raise error("VALIDATION_FAILED", "目标主体已经是所有者", "TRANSFER-SAME-OWNER")
     target = session.execute(
-        text("SELECT principal_id, display_name, status FROM dsh.principals WHERE principal_id = :p"),
+        text(
+            """
+            SELECT principal_id, display_name, status
+            FROM dsh.principal_directory_card(:p)
+            """
+        ),
         {"p": str(new_owner_principal_id)},
     ).mappings().first()
     if not target or target["status"] != "ACTIVE":

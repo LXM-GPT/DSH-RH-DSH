@@ -1,7 +1,8 @@
 # 本地一键启动：基础设施 + 迁移 + 两个后端 + 两个前端
 param(
     [switch]$SkipCompose,
-    [switch]$SkipWeb
+    [switch]$SkipWeb,
+    [switch]$WithVllm
 )
 
 $ErrorActionPreference = "Stop"
@@ -10,7 +11,12 @@ Set-Location $root
 
 if (-not $SkipCompose) {
     Write-Host "[1/4] 启动 Postgres / Redis / RabbitMQ / MinIO / Temporal / OTel ..." -ForegroundColor Cyan
-    docker compose -f infra/compose/docker-compose.yml up -d
+    $composeArgs = @("-f", "infra/compose/docker-compose.yml")
+    if ($WithVllm) {
+        Write-Host "      同时启动 vLLM（BAAI/bge-m3，需要 NVIDIA GPU）..." -ForegroundColor Cyan
+        $composeArgs += @("--profile", "gpu")
+    }
+    docker compose @composeArgs up -d
     Start-Sleep -Seconds 8
 
     # 测试库（老数据卷不会重跑 init 脚本，这里做幂等补齐）
@@ -48,3 +54,6 @@ Write-Host ""
 Write-Host "DSH 控制台   http://localhost:3000   (API 8001 /docs)" -ForegroundColor Green
 Write-Host "Picko 控制台 http://localhost:3001   (API 8002 /docs)" -ForegroundColor Green
 Write-Host "Temporal UI  http://localhost:8080   MinIO http://localhost:9001" -ForegroundColor Green
+if (-not $WithVllm) {
+    Write-Host "未启动 vLLM；需要向量检索时运行：docker compose -f infra/compose/docker-compose.yml --profile gpu up -d vllm" -ForegroundColor Yellow
+}

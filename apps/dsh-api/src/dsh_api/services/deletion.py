@@ -4,14 +4,60 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import uuid
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..errors import error
 from . import common
+
+logger = logging.getLogger(__name__)
+
+
+def _purge_asset_files(assets: list[dict[str, Any]]) -> None:
+    """删除附件内容：本地文件直接 unlink，对象存储走 S3 DeleteObject（尽力而为）。"""
+    root = Path(settings.dsh_asset_dir).resolve()
+    for asset in assets:
+        bucket = str(asset.get("bucket") or "")
+        object_key = str(asset.get("object_key") or "")
+        if not object_key:
+            continue
+        if bucket == "local":
+            target = (root / object_key).resolve()
+            if target != root and root in target.parents:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    logger.warning("asset file delete failed path=%s", target)
+            else:
+                logger.warning("skip unsafe asset path key=%s", object_key)
+            continue
+        try:
+            import boto3
+            from botocore.config import Config
+
+            client = boto3.client(
+                "s3",
+                endpoint_url=settings.s3_endpoint,
+                region_name=settings.s3_region,
+                aws_access_key_id=settings.s3_access_key,
+                aws_secret_access_key=settings.s3_secret_key,
+                config=Config(
+                    s3={
+                        "addressing_style": "path"
+                        if settings.s3_use_path_style
+                        else "auto"
+                    }
+                ),
+            )
+            client.delete_object(Bucket=bucket, Key=object_key)
+        except Exception:  # noqa: BLE001 - 存储删除失败记录后继续数据库擦除
+            logger.exception("s3 asset delete failed bucket=%s key=%s", bucket, object_key)
 
 
 def _load_request(session: Session, request_id: uuid.UUID, expected: tuple[str, ...]) -> dict[str, Any]:
@@ -59,10 +105,15 @@ def create_request(
 def plan(session: Session, actor: uuid.UUID, request_id: uuid.UUID) -> dict[str, Any]:
     request = _load_request(session, request_id, ("REQUESTED",))
     if request["target_kind"] == "OBJECT":
-        actions = ["TOMBSTONE_OBJECT", "SCRUB_VERSIONS", "PURGE_SEGMENTS", "PURGE_EMBEDDINGS", "RECORD_AUDIT"]
+        actions = [
+            "TOMBSTONE_OBJECT", "SCRUB_VERSIONS", "PURGE_SEGMENTS", "PURGE_EMBEDDINGS",
+            "PURGE_DERIVED_DATA", "RECORD_AUDIT",
+        ]
     else:
-        actions = ["TOMBSTONE_OBJECT", "SCRUB_VERSIONS", "PURGE_SEGMENTS",
-                   "PURGE_EMBEDDINGS", "ARCHIVE_SPACE", "RECORD_AUDIT"]
+        actions = [
+            "TOMBSTONE_OBJECT", "SCRUB_VERSIONS", "PURGE_SEGMENTS", "PURGE_EMBEDDINGS",
+            "ARCHIVE_SPACE", "PURGE_DERIVED_DATA", "RECORD_AUDIT",
+        ]
 
     items = []
     for action in actions:
@@ -100,7 +151,20 @@ def execute(session: Session, actor: uuid.UUID, request_id: uuid.UUID) -> dict[s
     target_kind = request["target_kind"]
     target_id = request["target_id"]
     object_ids = _object_scope_ids(session, target_kind, target_id)
-    counts = {"objects": 0, "versions": 0, "segments": 0, "embeddings": 0}
+    counts = {
+        "objects": 0,
+        "versions": 0,
+        "segments": 0,
+        "embeddings": 0,
+        "assets": 0,
+        "proposals": 0,
+        "provenance": 0,
+        "idempotency": 0,
+        "relations": 0,
+        "pins": 0,
+        "collection_items": 0,
+        "snapshots": 0,
+    }
 
     session.execute(
         text(
@@ -117,7 +181,15 @@ def execute(session: Session, actor: uuid.UUID, request_id: uuid.UUID) -> dict[s
             """
             SELECT plan_item_id, action FROM dsh.deletion_plan_items
             WHERE request_id = :r AND status = 'PENDING'
-            ORDER BY plan_item_id
+            ORDER BY CASE action
+                WHEN 'TOMBSTONE_OBJECT' THEN 1
+                WHEN 'SCRUB_VERSIONS' THEN 2
+                WHEN 'PURGE_SEGMENTS' THEN 3
+                WHEN 'PURGE_EMBEDDINGS' THEN 4
+                WHEN 'ARCHIVE_SPACE' THEN 5
+                WHEN 'PURGE_DERIVED_DATA' THEN 6
+                ELSE 7
+            END
             """
         ),
         {"r": str(request_id)},
@@ -180,6 +252,27 @@ def execute(session: Session, actor: uuid.UUID, request_id: uuid.UUID) -> dict[s
                         {"id": str(object_id)},
                     )
                     counts["embeddings"] += max(result.rowcount or 0, 0)
+            elif action == "PURGE_DERIVED_DATA":
+                derived = session.execute(
+                    text("SELECT dsh.purge_derived_for_objects(CAST(:ids AS text[]))"),
+                    {"ids": [str(object_id) for object_id in object_ids]},
+                ).scalar_one()
+                if isinstance(derived, str):
+                    derived = json.loads(derived)
+                derived = derived or {}
+                derived_counts = derived.get("counts") or {}
+                for key in (
+                    "assets",
+                    "proposals",
+                    "provenance",
+                    "idempotency",
+                    "relations",
+                    "pins",
+                    "collection_items",
+                    "snapshots",
+                ):
+                    counts[key] = counts.get(key, 0) + int(derived_counts.get(key, 0) or 0)
+                _purge_asset_files(list(derived.get("assets") or []))
             elif action == "RECORD_AUDIT":
                 common.audit(session, "deletion.executed", actor, "DELETION", request_id,
                              {"target_kind": target_kind, "target_id": str(target_id), "counts": counts})
@@ -214,7 +307,9 @@ def verify(session: Session, actor: uuid.UUID, request_id: uuid.UUID) -> dict[st
     stats = session.execute(
         text(
             """
-            SELECT live_objects, segments, embeddings, unscrubbed_versions, space_status
+            SELECT live_objects, segments, embeddings, unscrubbed_versions, space_status,
+                   assets, unscoped_proposals, unscoped_provenance, unscoped_idempotency,
+                   relations, pins, collection_items, snapshots
             FROM dsh.deletion_scope_stats(:kind, :tid)
             """
         ),
@@ -226,6 +321,14 @@ def verify(session: Session, actor: uuid.UUID, request_id: uuid.UUID) -> dict[st
         "segments": int(stats["segments"]),
         "embeddings": int(stats["embeddings"]),
         "unscrubbed_versions": int(stats["unscrubbed_versions"]),
+        "assets": int(stats["assets"]),
+        "unscoped_proposals": int(stats["unscoped_proposals"]),
+        "unscoped_provenance": int(stats["unscoped_provenance"]),
+        "unscoped_idempotency": int(stats["unscoped_idempotency"]),
+        "relations": int(stats["relations"]),
+        "pins": int(stats["pins"]),
+        "collection_items": int(stats["collection_items"]),
+        "snapshots": int(stats["snapshots"]),
     }
     passed = all(value == 0 for value in remaining.values())
     if request["target_kind"] == "SPACE":

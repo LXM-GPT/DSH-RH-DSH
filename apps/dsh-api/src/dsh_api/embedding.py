@@ -73,21 +73,27 @@ class VLLMEmbeddingProvider:
         return self._post(texts)
 
 
-def get_provider() -> VLLMEmbeddingProvider:
+def get_provider(timeout_seconds: float | None = None) -> VLLMEmbeddingProvider:
     return VLLMEmbeddingProvider(
         base_url=settings.dsh_embedding_base_url,
         model=settings.dsh_embedding_model,
         api_key=settings.dsh_embedding_api_key,
         dimension=settings.dsh_embedding_dim,
-        timeout=settings.dsh_embedding_timeout_seconds,
+        timeout=(
+            settings.dsh_embedding_timeout_seconds
+            if timeout_seconds is None
+            else timeout_seconds
+        ),
     )
 
 
-def embed(text: str) -> tuple[list[float], str]:
-    provider = get_provider()
+def embed(text: str, timeout_seconds: float | None = None) -> tuple[list[float], str]:
+    provider = get_provider(timeout_seconds)
     return provider.embed(text), provider.name
 
 
-def embed_many(texts: list[str]) -> tuple[list[list[float]], str]:
-    provider = get_provider()
+def embed_many(
+    texts: list[str], timeout_seconds: float | None = None
+) -> tuple[list[list[float]], str]:
+    provider = get_provider(timeout_seconds)
     return provider.embed_many(texts), provider.name

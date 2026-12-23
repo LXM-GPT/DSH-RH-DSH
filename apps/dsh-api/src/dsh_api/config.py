@@ -36,6 +36,11 @@ class Settings(BaseSettings):
     dsh_embedding_api_key: str = ""
     dsh_embedding_dim: int = 1024
     dsh_embedding_timeout_seconds: float = 60.0
+    # 写入时自动建立文本投影并尽力补向量；vLLM 不可用/超时不影响记忆保存
+    dsh_auto_project_on_write: bool = True
+    dsh_embedding_auto_timeout_seconds: float = 5.0
+    # 到期归档后台巡检间隔（秒）；<=0 关闭
+    dsh_lifecycle_interval_seconds: int = 300
     dsh_chat_base_url: str = "http://localhost:8000/v1"
     dsh_chat_model: str = "Qwen/Qwen3-8B"
     dsh_chat_api_key: str = ""

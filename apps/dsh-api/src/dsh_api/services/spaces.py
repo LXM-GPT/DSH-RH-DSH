@@ -280,7 +280,7 @@ def add_member(
     if not common.can_admin(session, "SPACE", space_id):
         raise error("NOT_AUTHORIZED", "需要空间管理权限", "SPACE-FORBIDDEN")
     exists = session.execute(
-        text("SELECT 1 FROM dsh.principals WHERE principal_id = :p"), {"p": str(principal_id)}
+        text("SELECT 1 FROM dsh.principal_directory_card(:p)"), {"p": str(principal_id)}
     ).scalar()
     if not exists:
         raise error("NOT_FOUND", "主体不存在", "PRINCIPAL-NOT-FOUND")

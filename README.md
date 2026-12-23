@@ -23,6 +23,8 @@ DSH（Dynamic Semantic Hub，记忆基础设施）与 Picko（AI Agent 项目协
 ```powershell
 # 1) 基础设施 + 迁移 + 两个后端 + 两个前端
 powershell -ExecutionPolicy Bypass -File scripts\dev.ps1
+#    需要本地向量检索（vLLM + BAAI/bge-m3，NVIDIA GPU）时：
+powershell -ExecutionPolicy Bypass -File scripts\dev.ps1 -WithVllm
 
 # 2) 演示数据（可重复执行，自动复用已存在的主体/空间/项目/工具）
 apps\dsh-api\.venv\Scripts\python.exe scripts\seed_demo.py
@@ -41,7 +43,7 @@ apps\dsh-api\.venv\Scripts\python.exe scripts\seed_demo.py
 ```powershell
 # DSH
 cd apps\dsh-api
-.\.venv\Scripts\python.exe -m pytest -q          # 57 passed（含多客户端接入与多账号隔离用例）
+.\.venv\Scripts\python.exe -m pytest -q          # 63 passed（含多客户端接入、多账号隔离与记忆完整性用例）
 .\.venv\Scripts\python.exe -m ruff check src tests migrations
 
 # Picko
@@ -80,12 +82,12 @@ powershell -ExecutionPolicy Bypass -File scripts\export_openapi.ps1
 | D3 | 记忆对象 | 8 类对象、版本化写入、幂等键、标签与标签总览（`/v1/tags`）、发布副本、个人收藏（`/v1/pins`）、主题集合（`/v1/collections`）、每日笔记与时间流（`/v1/timeline`、`/v1/daily-notes/{day}`、`/daily` 月历）、记忆画布（`/v1/canvas/*`、`/canvas` 拖拽布局） |
 | D4 | 记忆操作 | 创建/更新/归档/恢复、内容规范化、幂等重放、变更提议与批准（`/objects/{id}/proposals`）、导入导出（`/import`、`/export`） |
 | D5 | 权限 | `can_read/can_write/can_admin`、显式授权、决策与出域投递 |
-| D6 | 检索 | 投影/分段/1024 维向量（vLLM + bge-m3）、向量服务探活（`/v1/retrieval/embedding?probe=true`）、向量+全文混合检索、标签/来源/时间过滤、中文二元组兜底、记忆问答（`/v1/retrieval/ask`，模型不可用自动降级为证据列表）、权限过滤 |
+| D6 | 检索 | 写入自动投影（文本分段与向量解耦，旧版本投影自动替换）、1024 维向量（vLLM + bge-m3，按模型过滤）、向量服务探活（`/v1/retrieval/embedding?probe=true`）、向量+全文混合检索、标签/来源/时间过滤、中文二元组兜底、记忆问答（`/v1/retrieval/ask`，模型不可用自动降级为证据列表）、权限过滤 |
 | D7 | 关系 | 8 种关系类型、去重与删除、记忆图谱（`/v1/graph`）、反链（`/objects/{id}/backlinks`） |
 | D8 | 溯源 | 来源记录、置信度、血缘查询 |
 | D9 | 版本演化 | 版本列表/单版本、diff、回滚、快照与快照恢复 |
-| D10 | 生命周期 | 到期字段、到期归档、7 天到期统计、恢复 |
-| D11 | 删除/审计/转移/恢复 | 四阶段删除与验证、哈希链审计、所有权转移、完整性校验 |
+| D10 | 生命周期 | 到期字段、到期归档、后台定时巡检（`DSH_LIFECYCLE_INTERVAL_SECONDS`）、7 天到期统计、恢复 |
+| D11 | 删除/审计/转移/恢复 | 四阶段删除与验证（覆盖版本、检索索引、附件文件/行、提议、溯源摘录、幂等响应、关系/收藏/集合/快照）、哈希链审计、所有权转移、完整性校验 |
 | D12 | 转换处理 | 规范化/标签/摘要/重复检测（`enrich`、`duplicates`） |
 | D13 | 多模态 | Base64 上传下载、内联预览（图片缩略图 / 文本片段）、预签名登记、按魔数探测元数据（图片尺寸/音频采样率与时长/视频时长/PDF 页数/文本行数） |
 | D14 | Agent 记忆能力 | Agent 主体、首次接入授权（`agent_owners`）、自主建空间与整理（`POST /v1/agents/me/organize`）、能力绑定（`agent_bindings`）、AI 记忆观察室（元数据只读 + Persona 授权门禁） |
@@ -126,8 +128,8 @@ powershell -ExecutionPolicy Bypass -File scripts\export_openapi.ps1
 
 - **数据库即边界**：DSH 应用连接使用 `dsh_app` 角色并强制 RLS；每次会话 `set_config('app.principal_id', …, true)`，越权读写由策略拒绝；迁移与管理操作走 `admin` 引擎。
 - **审计链**：`audit_events` 追加写并以 `prev_hash → entry_hash` 串成 SHA256 链，`/v1/audit/integrity` 可验证断裂。
-- **四阶段删除**：`DeletionRequest → Plan → Execute → Verify`，任一阶段未完成都不会宣称擦除。
-- **检索**：向量统一由 vLLM 提供（OpenAI 兼容 `/v1/embeddings`，默认模型 `BAAI/bge-m3`、1024 维），切片一次性批量向量化；pgvector HNSW + `tsvector` 混合打分（向量 0.7 / 全文 0.3）。配置项：`DSH_EMBEDDING_BASE_URL`（默认 `http://localhost:8000/v1`）、`DSH_EMBEDDING_MODEL`、`DSH_EMBEDDING_API_KEY`、`DSH_EMBEDDING_DIM`、`DSH_EMBEDDING_TIMEOUT_SECONDS`。
+- **四阶段删除**：`DeletionRequest → Plan → Execute → Verify`，任一阶段未完成都不会宣称擦除；删除范围包括附件（含本地文件/S3 对象）、提议正文、溯源摘录、幂等响应、关系/收藏/集合/快照，验证统计逐项归零。
+- **检索**：向量统一由 vLLM 提供（OpenAI 兼容 `/v1/embeddings`，默认模型 `BAAI/bge-m3`、1024 维），切片一次性批量向量化；pgvector HNSW + `tsvector` 混合打分（向量 0.7 / 全文 0.3）。写入时自动建立文本投影并尽力补向量（`DSH_AUTO_PROJECT_ON_WRITE`、`DSH_EMBEDDING_AUTO_TIMEOUT_SECONDS`），vLLM 不可用不影响记忆保存与关键词检索；向量检索只使用当前 embedding 模型；重建项目时旧版本投影会被替换。配置项：`DSH_EMBEDDING_BASE_URL`（默认 `http://localhost:8000/v1`）、`DSH_EMBEDDING_MODEL`、`DSH_EMBEDDING_API_KEY`、`DSH_EMBEDDING_DIM`、`DSH_EMBEDDING_TIMEOUT_SECONDS`。
 - **工具运行时安全**：只允许 `http/https`，超时上限 10s，响应体截断 64KB，LOCAL 仅执行内置白名单处理器，所有失败归一为可审计的调用记录。
 - **测试隔离**：pytest 使用 `dsh_test` / `picko_test` 独立库并自动迁移，不触碰演示数据。
 
@@ -144,6 +146,6 @@ powershell -ExecutionPolicy Bypass -File scripts\export_openapi.ps1
 ## 已知边界
 
 - 要求 OAuth 2.1 的云连接器（如 ChatGPT 桌面端 / Gemini 桌面端的远程连接器形态）尚未支持：当前本地与自托管客户端使用 API Token；OAuth 与公网 HTTPS 入口留待后续阶段。
-- 本地检索依赖 vLLM 向量服务：未启动 `vllm`（`docker compose --profile gpu up -d vllm`）时，投影与语义检索会返回 `SERVICE_UNAVAILABLE / EMBEDDING-UPSTREAM`；`HYBRID` 检索会自动降级为关键词检索并返回 `degraded: true`。
+- 本地语义检索依赖 vLLM 向量服务（`BAAI/bge-m3`，需 NVIDIA GPU；`scripts\dev.ps1 -WithVllm` 或 `docker compose --profile gpu up -d vllm`）。未启动 vLLM 时：写入仍会成功并生成关键词分段；显式投影/重建返回 `SERVICE_UNAVAILABLE / EMBEDDING-UPSTREAM`；`HYBRID` 检索自动降级为关键词并返回 `degraded: true`，`VECTOR` 模式报错。
 - 预设对象存储（MinIO）为可选路径：未启动时仍可用本地附件上传/下载与元数据探测。
 - Temporal 工作流在无 Temporal 服务时不会阻塞 HTTP 主链路，编排接口提供同步闭环作为本地可验收路径。

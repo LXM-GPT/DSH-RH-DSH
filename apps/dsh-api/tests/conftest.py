@@ -18,6 +18,8 @@ os.environ.setdefault(
 os.environ.setdefault(
     "DSH_APP_DATABASE_URL", "postgresql+psycopg://dsh_app:dsh_app_dev@localhost:5432/dsh_test"
 )
+# 测试进程不启动后台到期归档巡检，避免干扰用例
+os.environ.setdefault("DSH_LIFECYCLE_INTERVAL_SECONDS", "0")
 
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import text  # noqa: E402
@@ -62,7 +64,7 @@ class _DeterministicEmbeddingProvider:
 def deterministic_embeddings(monkeypatch: pytest.MonkeyPatch) -> None:
     """生产代码只保留 vLLM；自动化测试注入确定性向量替身。"""
     provider = _DeterministicEmbeddingProvider()
-    monkeypatch.setattr(embedding, "get_provider", lambda: provider)
+    monkeypatch.setattr(embedding, "get_provider", lambda timeout_seconds=None: provider)
 
 
 
