@@ -41,14 +41,39 @@ if (-not $SkipInfra) {
     }
 
     $dockerReady = $false
+    $dockerDesktop = $null
+    & docker info 2>$null | Out-Null
+    $dockerReady = ($LASTEXITCODE -eq 0)
+    if (-not $dockerReady) {
+        $dockerDesktopCandidates = @(
+            (Join-Path $env:LOCALAPPDATA "Programs\DockerDesktop\Docker Desktop.exe"),
+            (Join-Path $env:ProgramFiles "Docker\Docker\Docker Desktop.exe")
+        )
+        $dockerDesktop = $dockerDesktopCandidates |
+            Where-Object { $_ -and (Test-Path -LiteralPath $_) } |
+            Select-Object -First 1
+        if ($dockerDesktop) {
+            Write-LauncherLog "Docker engine is not ready; starting Docker Desktop: $dockerDesktop"
+            # Docker Desktop is an Electron app. Do not let a parent Electron/Node
+            # context force it to start as a plain Node process.
+            Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+            Start-Process -FilePath $dockerDesktop -WindowStyle Minimized | Out-Null
+        } else {
+            Write-LauncherLog "Docker engine is not ready and Docker Desktop was not found in the usual install locations."
+        }
+    }
     for ($i = 0; $i -lt 120; $i++) {
         & docker info 2>$null | Out-Null
         if ($LASTEXITCODE -eq 0) {
             $dockerReady = $true
             break
         }
-        if ($i -eq 0) {
+        if ($i -eq 0 -and -not $dockerDesktop) {
             Write-LauncherLog "Waiting for Docker Desktop (up to 6 minutes)..."
+        } elseif ($i -eq 0) {
+            Write-LauncherLog "Waiting for Docker engine (up to 6 minutes)..."
+        } elseif ($i -gt 0 -and ($i % 20) -eq 0) {
+            Write-LauncherLog "Still waiting for Docker engine ($($i * 3) seconds elapsed)..."
         }
         Start-Sleep -Seconds 3
     }
