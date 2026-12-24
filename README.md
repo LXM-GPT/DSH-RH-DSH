@@ -199,3 +199,7 @@ powershell -ExecutionPolicy Bypass -File scripts\export_openapi.ps1
 - 本地语义检索依赖 vLLM 向量服务（`BAAI/bge-m3`，需 NVIDIA GPU；`scripts\dev.ps1 -WithVllm` 或 `docker compose --profile gpu up -d vllm`）。未启动 vLLM 时：写入仍会成功并生成关键词分段；显式投影/重建返回 `SERVICE_UNAVAILABLE / EMBEDDING-UPSTREAM`；`HYBRID` 检索自动降级为关键词并返回 `degraded: true`，`VECTOR` 模式报错。
 - 预设对象存储（MinIO）为可选路径：未启动时仍可用本地附件上传/下载与元数据探测。
 - Temporal 工作流在无 Temporal 服务时不会阻塞 HTTP 主链路，编排接口提供同步闭环作为本地可验收路径。
+
+## 许可证
+
+本项目采用 [MIT License](LICENSE) 开源。
