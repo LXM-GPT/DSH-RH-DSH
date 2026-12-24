@@ -1,5 +1,6 @@
 # DSH-RH MCP 连接（Streamable HTTP）。
-# 先签发一个 API Token（POST /v1/tokens），再把令牌放进 DSH 进程环境变量 DSHRH_TOKEN。
+# 先将 API Token 存入 DSH 凭据库的 DSHRH_TOKEN（不要写死在本文件），
+# 由 mcp-client 在运行时解析凭据引用，轮换后会自动重连。
 # 需要 stdio 桥接的客户端见 docs/客户端接入.md。
 - insert:
     - id: dshrh-mcp
@@ -9,6 +10,7 @@
         transport: streamable-http
         url: http://127.0.0.1:8001/mcp
         headers:
-          Authorization: !!js '`Bearer ${process.env.DSHRH_TOKEN}`'
-        failOnStartupError: false
+          Authorization: 'Bearer ${credential:DSHRH_TOKEN}'
+        expandTemplates: true
+        failOnStartupError: true
         startupTimeoutMs: 15000
