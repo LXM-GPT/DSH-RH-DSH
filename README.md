@@ -78,7 +78,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1 -Uninstal
 - 日志：`apps/dsh-api/data/logs/`（`api-8001.err.log` 是 Uvicorn 日志，`launcher-8001.log` 是启动器日志）。
 - 只让本机访问（默认 `127.0.0.1:8001`）；需要局域网访问时显式传 `-BindHost 0.0.0.0`。
 - 若登录时 Docker 引擎尚未就绪，`run-dsh-api.ps1` 会尝试自动启动 Docker Desktop（常见安装位置：`%LOCALAPPDATA%\Programs\DockerDesktop\Docker Desktop.exe`），再等待最多 6 分钟让它就绪；`docker-compose.yml` 中 Postgres 与 vLLM 设置 `restart: unless-stopped`，引擎起来后会自动恢复容器。
-- 计划任务名为 `DSH-RH-API`，可在「任务计划程序」中查看或删除。
+- 计划任务名为 `DSH-RH-API`，可在「任务计划程序」中查看或删除。除登录触发外，它还会每分钟自检一次：若 8001 已在监听，启动器会立即退出；若 API 异常退出，最多约一分钟后会被重新拉起。
 
 访问：
 

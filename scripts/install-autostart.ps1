@@ -33,15 +33,19 @@ if ($WithVllm) {
 
 $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $action = New-ScheduledTaskAction -Execute $powerShellExe -Argument $arguments -WorkingDirectory $root
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User $currentUser
+$logonTrigger = New-ScheduledTaskTrigger -AtLogOn -User $currentUser
+# 每分钟自检一次：run-dsh-api.ps1 发现 8001 已在监听会立即退出；任务实例随 API 退出而结束，
+# 因此 API 异常退出后最多约一分钟会被重新拉起。MultipleInstances=IgnoreNew 避免健康时重复启动。
+$watchdogTrigger = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(1)) `
+    -RepetitionInterval (New-TimeSpan -Minutes 1)
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) `
     -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
 $principal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType Interactive -RunLevel Limited
 
-Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings `
-    -Principal $principal -Description "DSH-RH API 8001：登录后自动启动（隐藏窗口）" -Force | Out-Null
-Write-Host "已注册登录自启动任务 '$TaskName'（当前用户：$currentUser）。" -ForegroundColor Green
+Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($logonTrigger, $watchdogTrigger) -Settings $settings `
+    -Principal $principal -Description "DSH-RH API 8001：登录后自动启动，每分钟自检拉起（隐藏窗口）" -Force | Out-Null
+Write-Host "已注册登录自启动任务 '$TaskName'（当前用户：$currentUser；每分钟自检）。" -ForegroundColor Green
 
 if ($NoStart) {
     exit 0
