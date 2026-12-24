@@ -44,7 +44,7 @@ docker compose ps
 说明：
 
 - 端口想改就改 `deploy/dsh/.env` 里的 `DSH_API_PORT` / `DSH_WEB_PORT`；不要随意改成 `0.0.0.0` 暴露到不可信网络，公网入口/HTTPS 反向代理不在本 Compose 范围内。
-- 如果本机之前用开发脚本启动过 DSH-API（默认占用 `127.0.0.1:8001`），先停掉那个进程或改用其他 `DSH_API_PORT`，否则启动 Compose 会端口冲突；不再使用 Windows 自启动时可在仓库根执行 `powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1 -Uninstall`（取消自启动不会杀掉已运行的进程）。
+- 如果本机之前用开发脚本启动过 DSH-API（默认占用 `127.0.0.1:8001`），先停掉那个进程或改用其他 `DSH_API_PORT`，否则启动 Compose 会端口冲突；下面的 Windows 自启动脚本使用的就是本节的完整 Compose 栈。
 - 原开发环境的 Postgres 卷不会被复用，账号、空间、记忆不会自动迁移过来。需要备份/迁移时请用 `pg_dump`；`docker compose down` 保留数据卷，`docker compose down -v` 会永久删除它们。
 - Linux/macOS 没有 PowerShell 时，手动复制 `.env.example` 为 `.env`，至少替换 `DSH_DB_PASSWORD`、`DSH_APP_DB_PASSWORD`、`DSH_JWT_SECRET`、`DSH_BOOTSTRAP_SECRET`（数据库密码需 URL 安全字符），再执行同样的 `docker compose` 命令。
 - 默认未启动 vLLM 时，记忆写入仍成功并生成关键词投影，检索降级为关键词；等待向量请求失败通常会让写入/混合检索多等几秒（实测约 4 秒），纯 `KEYWORD` 检索不受影响。显式向量投影/重建会返回 `SERVICE_UNAVAILABLE / EMBEDDING-UPSTREAM`。使用外部嵌入服务时改 `.env` 的 `DSH_EMBEDDING_BASE_URL`，并保证 `api` 容器可访问。
@@ -63,22 +63,25 @@ powershell -ExecutionPolicy Bypass -File scripts\dev.ps1 -WithVllm
 apps\dsh-api\.venv\Scripts\python.exe scripts\seed_demo.py
 ```
 
-### 本机开发可选：Windows 登录后自动运行（DSH-API 8001 常驻）
+### 本机可选：Windows 登录后自动运行完整 Compose 栈
 
-这是当前这台开发机的便利脚本，不属于 Docker 自部署方案。下面命令会注册一个**当前用户的 Windows 登录计划任务**，登录后隐藏启动
-Postgres（以及用 `-WithVllm` 时的 vLLM）、执行迁移并让 DSH-API 监听 `127.0.0.1:8001`；并立即启动一次：
+这是 Windows 开发机的便利脚本，不属于新的部署方案，也不影响 Linux/macOS 直接使用上面的 Docker Compose。先按上一节生成 `deploy/dsh/.env`；下面命令会注册一个**当前用户的 Windows 登录计划任务**，登录后隐藏执行幂等的 `docker compose --profile gpu up -d`（使用 `deploy/dsh` 的 `.env`），保持 Postgres、DSH-API、DSH-Web 与 vLLM 运行，并立即执行一次：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1 -WithVllm
 
-# 取消登录自启动（已运行的 API 不会被杀掉）
+# 没有 NVIDIA GPU 的机器省略 -WithVllm，只保持 Postgres、API、Web 运行：
+powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1
+
+# 取消登录自启动（运行中的容器不会被停掉）
 powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1 -Uninstall
 ```
 
-- 日志：`apps/dsh-api/data/logs/`（`api-8001.err.log` 是 Uvicorn 日志，`launcher-8001.log` 是启动器日志）。
-- 只让本机访问（默认 `127.0.0.1:8001`）；需要局域网访问时显式传 `-BindHost 0.0.0.0`。
-- 若登录时 Docker 引擎尚未就绪，`run-dsh-api.ps1` 会尝试自动启动 Docker Desktop（常见安装位置：`%LOCALAPPDATA%\Programs\DockerDesktop\Docker Desktop.exe`），再等待最多 6 分钟让它就绪；`docker-compose.yml` 中 Postgres 与 vLLM 设置 `restart: unless-stopped`，引擎起来后会自动恢复容器。
-- 计划任务名为 `DSH-RH-API`，可在「任务计划程序」中查看或删除。除登录触发外，它还会每分钟自检一次：若 8001 已在监听，启动器会立即退出；若 API 异常退出，最多约一分钟后会被重新拉起。
+- 停止已运行的完整栈：`cd deploy\dsh` 后执行 `docker compose --profile gpu down`（加 `-v` 会永久删除数据卷，谨慎）。
+- 任务名为 `DSH-RH-API`，可在「任务计划程序」中查看或删除。除登录触发外，它每分钟自检一次并确保 Compose 栈启动；单次运行若发现容器已齐全则很快退出，重叠运行会被跳过。
+- 若登录时 Docker 引擎尚未就绪，`run-dsh-compose.ps1` 会尝试自动启动 Docker Desktop（常见安装位置：`%LOCALAPPDATA%\Programs\DockerDesktop\Docker Desktop.exe`），再等待最多 6 分钟；Compose 内各服务配置了 `restart: unless-stopped`，容器退出后由 Docker 自动恢复。
+- 日志：`deploy\dsh\logs\`（`compose-launcher.log` 是自启动检查日志，`compose-up.out.log` / `compose-up.err.log` 是 Compose 输出）。
+- 只让本机访问：默认由 `.env` 的 `DSH_API_BIND_IP` / `DSH_WEB_BIND_IP` 控制为 `127.0.0.1`；脚本会按 `DSH_API_PORT` 检查 API 健康。若要共享或暴露到局域网，请自行修改绑定并配置 HTTPS 反向代理，本 Compose 不提供公网加固。
 
 访问：
 
