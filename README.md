@@ -78,7 +78,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1 -Uninstal
 ```
 
 - 停止已运行的完整栈：`cd deploy\dsh` 后执行 `docker compose --profile gpu down`（加 `-v` 会永久删除数据卷，谨慎）。
-- 任务名为 `DSH-RH-API`，可在「任务计划程序」中查看或删除。除登录触发外，它每分钟自检一次并确保 Compose 栈启动；单次运行若发现容器已齐全则很快退出，重叠运行会被跳过。
+- 任务名为 `DSH-RH-API`，可在「任务计划程序」中查看或删除。除登录触发外，它每分钟自检一次并确保 Compose 栈启动；单次运行若发现容器已齐全则很快退出，重叠运行会被跳过。计划任务通过 `wscript.exe` 运行 `run-dsh-compose-hidden.vbs`，再由它隐藏启动 `run-dsh-compose.ps1`，避免 PowerShell 作为控制台程序每分钟闪现一个黑框。
 - 若登录时 Docker 引擎尚未就绪，`run-dsh-compose.ps1` 会尝试自动启动 Docker Desktop（常见安装位置：`%LOCALAPPDATA%\Programs\DockerDesktop\Docker Desktop.exe`），再等待最多 6 分钟；Compose 内各服务配置了 `restart: unless-stopped`，容器退出后由 Docker 自动恢复。
 - 日志：`deploy\dsh\logs\`（`compose-launcher.log` 是自启动检查日志，`compose-up.out.log` / `compose-up.err.log` 是 Compose 输出）。
 - 只让本机访问：默认由 `.env` 的 `DSH_API_BIND_IP` / `DSH_WEB_BIND_IP` 控制为 `127.0.0.1`；脚本会按 `DSH_API_PORT` 检查 API 健康。若要共享或暴露到局域网，请自行修改绑定并配置 HTTPS 反向代理，本 Compose 不提供公网加固。
